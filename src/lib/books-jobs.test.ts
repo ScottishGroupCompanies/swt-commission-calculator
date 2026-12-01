@@ -527,7 +527,10 @@ describe("backfilled Books jobs in the snapshot", () => {
       ["Solar Film", -110.26, "Discount"],
     ]);
     expect(western.films.map((film) => film.itemName)).toEqual(["Solar Film", "Film Removal"]);
-    expect(priceSnapshotJob(western).commission).toBe(roundMoney(0.05 * 2094.99));
+    expect(western.quoteStatus).toBe("declined");
+    const westernPrice = priceSnapshotJob(western);
+    expect(westernPrice.notSold).toBe(true);
+    expect(westernPrice.commission).toBe(0);
 
     expect(byEstimate("WT-02899").charged).toBe(7162.07);
     expect(byEstimate("WT-02899").discountLines?.map((line) => line.amount)).toEqual([-539.08]);

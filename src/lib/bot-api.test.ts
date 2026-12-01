@@ -216,7 +216,7 @@ describe("commission lookup", () => {
       rep: "Blake Parish",
       repName: "Blake Parish",
       rate: 0.15,
-      status: "accepted",
+      status: "invoiced",
       commissionable: true,
       preFeeCharged: 11495.05,
       commissionableAmount: 11495.05,
