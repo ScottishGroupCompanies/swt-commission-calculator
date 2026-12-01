@@ -17,9 +17,16 @@ export type CreditCardFlag = StoredCreditCardFlag & { key: string };
 export const CREDIT_CARD_FLAG_PREFIX = "swt-commission-flags/";
 
 const memory = new Map<string, CreditCardFlag>();
+let blobReadFailed = false;
 
 export function resetCreditCardFlagsForTests(): void {
   memory.clear();
+  blobReadFailed = false;
+}
+
+/** True when the private Blob store is configured and the last read succeeded. */
+export function creditCardFlagsReadable(): boolean {
+  return blobEnabled() && !blobReadFailed;
 }
 
 function blobEnabled(): boolean {
@@ -85,8 +92,10 @@ async function readBlobFlags(): Promise<CreditCardFlag[]> {
         }
       }),
     );
+    blobReadFailed = false;
     return flags.filter((flag): flag is CreditCardFlag => flag != null);
   } catch {
+    blobReadFailed = true;
     console.error(JSON.stringify({ source: "swt-commission-flags", error: "read-failed" }));
     return [];
   }

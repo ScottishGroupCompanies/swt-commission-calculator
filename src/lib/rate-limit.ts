@@ -5,6 +5,8 @@ const buckets = new Map<string, Bucket>();
 export const rateLimits = {
   validPerMinute: 60,
   invalidPerMinute: 30,
+  /** Read API (`/api/v1/jobs`, `/validate`, `/reps`). Per server instance. */
+  readPerMinute: 120,
 };
 
 const WINDOW_MS = 60_000;
