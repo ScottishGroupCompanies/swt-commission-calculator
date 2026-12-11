@@ -84,6 +84,14 @@ npm run data:build
 
 `data:build` needs `python3` on the sync box. It does not call Zoho. Commit `data/source/books-estimates.json` and `src/data/snapshot.json`.
 
+Zoho Books clears `acceptedDate` when a quote is invoiced. Keep the stored date: [`scripts/merge-estimates.mjs`](scripts/merge-estimates.mjs) preserves a non-null `acceptedDate` when the merged status is `accepted` or `invoiced` and the new value is null. The date is cleared only when the status becomes `declined`, `draft`, or `sent`. To merge a fresh read over the file already in git:
+
+```bash
+node scripts/merge-estimates.mjs data/source/books-estimates.json incoming.json > merged.json
+```
+
+`npm run data:build` applies the same rule from the previous snapshot. If Books already wrote null for an accepted or invoiced quote, the build keeps the previous sold date and writes it back into `books-estimates.json`.
+
 ### What the sync must write
 
 `books-estimates.json` is one JSON object:
@@ -102,7 +110,7 @@ Each estimate:
 | `estimateId` | yes | Books estimate id |
 | `estimateNumber` | yes | e.g. `WT-03645-QT01` |
 | `status` | yes | Lowercase Books status: `draft`, `sent`, `accepted`, `invoiced`, `declined`, … |
-| `acceptedDate` | yes | `yyyy-mm-dd`, or `null` when the quote is not accepted |
+| `acceptedDate` | yes | `yyyy-mm-dd`, or `null` when the quote is not accepted. Do not replace a stored date with null while status stays `accepted` or `invoiced`. |
 | `date` | yes | Estimate date `yyyy-mm-dd`. This is how an unaccepted 2026 quote is recognized. |
 | `salesperson` | yes | Books salesperson name, or `null` |
 | `customerName` | yes | Books customer name |

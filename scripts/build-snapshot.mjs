@@ -17,11 +17,19 @@
  * source jobs are ignored. The app recalculates with src/lib/commission.ts.
  *
  * Requires python3. Does not call Zoho.
+ *
+ * Books clears acceptedDate when a quote is invoiced. If this file already
+ * has a sold date for that quote, the build keeps it and writes it back.
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  normalizeAcceptedDate,
+  patchNullAcceptedDate,
+  resolveAcceptedDate,
+} from "./merge-estimates.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const jobsPath = path.join(root, "data/source/jobs.json");
@@ -119,7 +127,9 @@ function mapFilm(film) {
 }
 
 const source = JSON.parse(readFileSync(jobsPath, "utf8"));
-const books = JSON.parse(readFileSync(booksPath, "utf8"));
+const booksRaw = readFileSync(booksPath, "utf8");
+const books = JSON.parse(booksRaw);
+const previousAccepted = loadPreviousAcceptedDates(outPath);
 const supplemental = JSON.parse(
   execFileSync("python3", [path.join(root, "scripts/books_jobs.py")], {
     cwd: root,
@@ -131,9 +141,28 @@ const byEstimateId = new Map(
   (books.estimates || []).map((estimate) => [estimate.estimateId, estimate]),
 );
 const catalog = parseCatalog(readFileSync(catalogPath, "utf8"));
+const preservedAcceptedDates = [];
 const jobs = [...(source.jobs || []), ...(supplemental.jobs || [])].map((job) => {
   const quote = byEstimateId.get(job.estimateId) || null;
-  const acceptedDate = quote?.acceptedDate || job.acceptedDate || null;
+  const previousAcceptedDate = previousAcceptedDateFor(previousAccepted, job, quote);
+  const acceptedDate = resolveAcceptedDate({
+    status: quote?.status || job.quoteStatus || null,
+    quoteAcceptedDate: quote?.acceptedDate ?? null,
+    jobAcceptedDate: job.acceptedDate ?? null,
+    previousAcceptedDate,
+  });
+  if (
+    quote?.estimateNumber &&
+    !normalizeAcceptedDate(quote.acceptedDate) &&
+    acceptedDate &&
+    acceptedDate === normalizeAcceptedDate(previousAcceptedDate) &&
+    !normalizeAcceptedDate(job.acceptedDate)
+  ) {
+    preservedAcceptedDates.push({
+      estimateNumber: quote.estimateNumber,
+      acceptedDate,
+    });
+  }
   return {
     id: job.id,
     client: job.client || "",
@@ -185,6 +214,21 @@ const snapshot = {
   jobs,
 };
 
+let booksAfterPreserve = booksRaw;
+const seenPreserved = new Set();
+for (const preserved of preservedAcceptedDates) {
+  if (seenPreserved.has(preserved.estimateNumber)) continue;
+  seenPreserved.add(preserved.estimateNumber);
+  booksAfterPreserve = patchNullAcceptedDate(
+    booksAfterPreserve,
+    preserved.estimateNumber,
+    preserved.acceptedDate,
+  );
+}
+if (booksAfterPreserve !== booksRaw) {
+  writeFileSync(booksPath, booksAfterPreserve);
+}
+
 mkdirSync(path.dirname(outPath), { recursive: true });
 writeFileSync(outPath, JSON.stringify(snapshot));
 console.log(
@@ -200,8 +244,43 @@ console.log(
       commissionableUnverified: jobs.filter((job) => job.commissionableAmountVerified === false).length,
       lineItemsMissing: jobs.filter((job) => job.lineItemsAvailable === false).length,
       withQuote: snapshot.jobs.filter((job) => job.quoteStatus).length,
+      acceptedDatesPreserved: [...seenPreserved],
     },
     null,
     2,
   ),
 );
+
+function loadPreviousAcceptedDates(filePath) {
+  const byId = new Map();
+  const byNumber = new Map();
+  let raw;
+  try {
+    raw = readFileSync(filePath, "utf8");
+  } catch (error) {
+    if (error && error.code === "ENOENT") return { byId, byNumber };
+    throw error;
+  }
+  const previous = JSON.parse(raw);
+  for (const job of previous.jobs || []) {
+    const date = normalizeAcceptedDate(job.acceptedDate);
+    if (!date) continue;
+    if (job.estimateId) byId.set(String(job.estimateId), date);
+    if (job.estimateNumber) byNumber.set(String(job.estimateNumber), date);
+  }
+  return { byId, byNumber };
+}
+
+function previousAcceptedDateFor(previous, job, quote) {
+  const ids = [quote?.estimateId, job.estimateId].filter(Boolean).map(String);
+  for (const id of ids) {
+    const date = previous.byId.get(id);
+    if (date) return date;
+  }
+  const numbers = [quote?.estimateNumber, job.estimateNumber].filter(Boolean).map(String);
+  for (const number of numbers) {
+    const date = previous.byNumber.get(number);
+    if (date) return date;
+  }
+  return null;
+}
