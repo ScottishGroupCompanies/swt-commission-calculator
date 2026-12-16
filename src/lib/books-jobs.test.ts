@@ -465,7 +465,7 @@ describe("backfilled Books jobs in the snapshot", () => {
     const alldredge = byEstimate("WT-03645-QT01");
     expect(alldredge.client).toBe("Linda Alldredge");
     expect(alldredge.salesperson).toBe("Dana Hojnacki");
-    expect(alldredge.quoteStatus).toBe("accepted");
+    expect(alldredge.quoteStatus).toBe("invoiced");
     expect(alldredge.acceptedDate).toBe("2026-11-17");
     expect(alldredge.charged).toBe(756.7);
     const alldredgePrice = priceSnapshotJob(alldredge);
