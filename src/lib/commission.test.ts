@@ -93,19 +93,27 @@ describe("official commission policy at 5%", () => {
     const approved = commissionFromListAndCharged(0.05, 900, 1000, true);
     expect(approved.managerApproved).toBe(true);
     expect(approved.belowFloor).toBe(true);
-    expect(approved.status).toBe("below_floor");
-    // 5% of $1,000 minus half of the $100 shortfall is $0.
-    expect(approved.commission).toBe(0);
+    expect(approved.status).toBe("manager_approved");
+    expect(approved.commissionBase).toBe(900);
+    // The approved price pays the rate on the commissionable amount: 5% of $900.
+    expect(approved.commission).toBe(45);
   });
 
-  it("uses the undersold formula when a manager approves a deeper discount, and clamps at $0", () => {
-    const approved = commissionFromListAndCharged(0.15, 900, 1000, true);
-    expect(approved.belowFloor).toBe(true);
-    expect(approved.commission).toBe(100);
+  it("pays the rate on the commissionable amount when a manager approves any undersold price", () => {
+    const mild = commissionFromListAndCharged(0.05, 950, 1000, true);
+    expect(mild.belowFloor).toBe(false);
+    expect(mild.status).toBe("manager_approved");
+    // Without approval this is $25. Approval drops the half-shortfall reduction.
+    expect(mild.commission).toBe(47.5);
 
-    const clamped = commissionFromListAndCharged(0.05, 800, 1000, true);
-    expect(clamped.belowFloor).toBe(true);
-    expect(clamped.commission).toBe(0);
+    const deeper = commissionFromListAndCharged(0.15, 900, 1000, true);
+    expect(deeper.belowFloor).toBe(true);
+    expect(deeper.commission).toBe(135);
+
+    const further = commissionFromListAndCharged(0.05, 800, 1000, true);
+    expect(further.belowFloor).toBe(true);
+    expect(further.commission).toBe(40);
+    expect(further.commission).toBeGreaterThan(0);
   });
 });
 
@@ -350,13 +358,14 @@ describe("paid by credit card", () => {
     expect(blocked.commissionBeforeCreditCard).toBe(0);
 
     const approved = commissionFromListAndCharged(0.15, 15_000, 20_000, true, true);
-    expect(approved.status).toBe("below_floor");
+    expect(approved.status).toBe("manager_approved");
     expect(approved.managerApproved).toBe(true);
-    // 15% of $20,000 − half of the $5,000 shortfall = $3,000 − $2,500 = $500.
-    // Then subtract 15% of the $435 fee.
-    expect(approved.commissionBeforeCreditCard).toBe(500);
+    // Approval pays 15% of $15,000, then the fee comes off that base.
+    // 15,000 − 435 = 14,565; 15% is $2,184.75.
+    expect(approved.commissionBeforeCreditCard).toBe(2250);
     expect(approved.creditCardFee).toBe(435);
-    expect(approved.commission).toBe(434.75);
+    expect(approved.commissionBase).toBe(14565);
+    expect(approved.commission).toBe(2184.75);
   });
 });
 
@@ -404,6 +413,7 @@ describe("bundled snapshot jobs", () => {
       rate: commissionRateFor(helibrun.designer) ?? 0,
       charged: helibrun.charged,
       managerApproved: true,
+      managerApprover: "Mike",
       lines: helibrun.films.map((film) => ({
         sellPerSf: film.sellPerSf,
         sf: film.sf,
@@ -412,8 +422,11 @@ describe("bundled snapshot jobs", () => {
       })),
     });
     expect(approved.managerApproved).toBe(true);
+    expect(approved.managerApprover).toBe("Mike");
     expect(approved.belowFloor).toBe(true);
-    expect(approved.commission).toBe(0);
+    expect(approved.status).toBe("manager_approved");
+    expect(approved.commission).toBe(229.74);
+    expect(approved.reasons.join(" ")).not.toMatch(/Below 10% floor/);
   });
 
   it("pays nothing on a Books quote that was only sent", () => {

@@ -11,6 +11,7 @@ import { findRep, roundMoney } from "@/lib/commission";
 import { policyForJob } from "@/lib/commission-lookup";
 import { creditCardFlagKey } from "@/lib/credit-card-flag";
 import { resetCreditCardFlagsForTests, writeCreditCardFlag } from "@/lib/credit-card-flags";
+import { resetManagerApprovalsForTests } from "@/lib/manager-approvals";
 import { booksFreshnessIso } from "@/lib/freshness";
 import { normalizeQuoteNumber } from "@/lib/quotes";
 import { findCommissionRep, JOB_LIST_LIMIT, repsEquivalent } from "@/lib/read-api";
@@ -94,6 +95,7 @@ beforeEach(() => {
   process.env.COMMISSION_API_KEY_HASHES = `sarah-bot:${HASH}`;
   resetRateLimits();
   resetCreditCardFlagsForTests();
+  resetManagerApprovalsForTests();
   rateLimits.readPerMinute = 120;
   rateLimits.invalidPerMinute = 30;
 });
@@ -103,6 +105,7 @@ afterEach(() => {
   else process.env.COMMISSION_API_KEY_HASHES = ORIGINAL;
   resetRateLimits();
   resetCreditCardFlagsForTests();
+  resetManagerApprovalsForTests();
   vi.restoreAllMocks();
 });
 
@@ -416,6 +419,8 @@ describe("validate endpoint", () => {
       list: number | null;
       tier: string | null;
       flags: string[];
+      managerApproved: boolean;
+      managerApprover: string | null;
       reasons: string[];
       dataFetchedAt: string;
       nextSyncHint: string;
@@ -503,7 +508,8 @@ describe("validate endpoint", () => {
     expect(floorResult.body.expectedCommission).toBe(0);
     expect(floorResult.body.commissionable).toBe(false);
     expect(floorResult.body.flags).toContain("approval needed");
-    expect(floorResult.body.reasons.join(" ")).toContain("not stored on the server");
+    expect(floorResult.body.reasons.join(" ")).toContain("Below the 10% floor");
+    expect(floorResult.body.managerApproved).toBe(false);
     expect(floorResult.body.difference).toBe(50);
 
     const sent = described.find((entry) => entry.job.quoteStatus === "sent" && oneQuote.has(quoteKey(entry.job)));

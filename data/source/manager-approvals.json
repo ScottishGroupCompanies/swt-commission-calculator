@@ -1,0 +1,29 @@
+{
+  "note": "Written manager approvals for special pricing. Jenny, 2026-12-18: Mike is the approver for undersold jobs. An approved job pays the rep rate times the commissionable amount, with no 10% floor and no half-shortfall reduction. Quote numbers only — do not put commission amounts, emails, or secrets in this file. To add one, append an object and run npm run data:build. A quote that matches no job, or more than one (for example QT01 and CO01), stops the build. salesperson must match the Books salesperson. Admins can also approve or unapprove on the calculator; that write is stored in the private Blob store under swt-manager-approvals/ and overrides this file.",
+  "approvals": [
+    {
+      "quoteNumber": "WT-03666",
+      "approver": "Mike",
+      "approvedOn": "2026-12-18",
+      "salesperson": "Dana Hojnacki"
+    },
+    {
+      "quoteNumber": "WT-02810",
+      "approver": "Mike",
+      "approvedOn": "2026-12-18",
+      "salesperson": "Dana Hojnacki"
+    },
+    {
+      "quoteNumber": "WT-03695",
+      "approver": "Mike",
+      "approvedOn": "2026-12-18",
+      "salesperson": "Amy Haley"
+    },
+    {
+      "quoteNumber": "WT-03625",
+      "approver": "Mike",
+      "approvedOn": "2026-12-18",
+      "salesperson": "Blake Parish"
+    }
+  ]
+}

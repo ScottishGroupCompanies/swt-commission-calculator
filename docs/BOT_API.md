@@ -2,7 +2,7 @@
 
 Private commission lookup for server-side callers. Sarah's bot sends `Authorization: Bearer <key>`. The browser login is unchanged.
 
-The numbers are the same ones the calculator shows before anyone edits a job in the browser: manager approval off, no list override, French panes at 0. Commission is calculated by `priceSnapshotJob` in [`src/lib/snapshot-price.ts`](../src/lib/snapshot-price.ts), which calls the same `priceJob` rules as the page.
+The numbers are the same ones the calculator shows before anyone edits film or amount in the browser. Stored manager approvals are included. There is no list override, and French panes stay at 0. Commission is calculated by `priceSnapshotJob` in [`src/lib/snapshot-price.ts`](../src/lib/snapshot-price.ts), which calls the same `priceJob` rules as the page.
 
 The data is the snapshot baked into the deploy. A quote that the website cannot find returns 404. Commission is calculated on the commissionable amount: window film, film removal, C-Bond, and labor-only install. The 4% fee, travel, mileage, lifts, equipment rental, permits, parking, and other non-film extras are excluded. `quoteAmount` is the full Books quote, including the fee when that line is present.
 
@@ -109,7 +109,8 @@ One match returns the record. Example shape (WT-03533 is below the 10% floor, so
 | --- | --- |
 | `at/over list` | yes — rate × charged |
 | `undersold <10%` | yes — rate × list − half the shortfall |
-| `undersold >=10% needs manager approval` | no — $0. The API does not apply in-browser manager approval. |
+| `undersold >=10% needs manager approval` | no — $0. No stored manager approval. |
+| `manager approved` | yes — rate × the commissionable amount. A stored approval removed the 10% floor and the half-shortfall reduction. `managerApprover` names the manager. |
 | `not an earner` | no — salesperson is not Dana, Amy, Blake, Scott, or John |
 | `not accepted` | no — Books status is not accepted or invoiced |
 | `list not verified` | yes — rate × charged, list could not be computed |
@@ -122,8 +123,11 @@ One match returns the record. Example shape (WT-03533 is below the 10% floor, so
 `commission` and `adjustedCommission` are the payable commission, the same number the calculator shows. When `creditCardFee` is 0 they match the formula from before this flag existed. When the fee applies:
 
 - At or over list, and when list is not verified: commission = rate × (commissionable amount − credit card fee). Example: $20,000 commissionable, Blake at 15% → fee $580, base $19,420, `adjustedCommission` $2,913.
-- Undersold by less than 10%, and a manager-approved sale below the 10% floor: let U be the undersold commission (rate × list − half the shortfall, floored at $0). The fee is subtracted from U's commission base, which is U / rate, and the rate is applied again: `adjustedCommission` = U − rate × fee, floored at $0. The shortfall inside U still uses the original list and commissionable amount.
+- Undersold by less than 10% with no manager approval: let U be the undersold commission (rate × list − half the shortfall, floored at $0). The fee is subtracted from U's commission base, which is U / rate, and the rate is applied again: `adjustedCommission` = U − rate × fee, floored at $0. The shortfall inside U still uses the original list and commissionable amount.
+- Manager approved and under list: the same path as at or over list. `adjustedCommission` = rate × (commissionable amount − fee).
 - Below the 10% floor with no manager approval, or not sold: payable commission stays $0. `creditCardFee` is still the 2.9% amount when the threshold is met.
+
+`managerApproved` is true when a stored approval applies. `managerApprover` is that manager's name, or null. Approvals in `data/source/manager-approvals.json` are stamped into the snapshot. An admin approve or unapprove on the calculator is stored in the private Blob store under `swt-manager-approvals/` and overrides the snapshot. The API does not accept the approval as a request field.
 
 `commissionBeforeCreditCard` is U, or the tier commission before that deduction. It equals `commission` whenever `creditCardFee` is 0. Callers that only read `commission` keep working: unflagged jobs are unchanged, and a flagged job's `commission` is the payable adjusted amount.
 
@@ -182,3 +186,11 @@ Kelly, Sarah, and Admin can mark a job paid by credit card on the calculator. `u
 Each mark is one private Blob object under `swt-commission-flags/` in the same Vercel Blob store as `usage/`. The object name is the job number when the job has one that is different from its estimate (`F240464.json`), otherwise the estimate number (`WT-03533-QT01.json`). The JSON records `paidByCreditCard`, `updatedBy`, `updatedAt`, and the estimate, job number, quote, and snapshot id that were current when it was saved. The snapshot rebuild does not write this prefix, so a 30-minute data sync leaves the marks in place.
 
 `GET /api/commission-flags` (any signed-in user) returns `{ "flags": { "<key>": { ... } } }`. `POST /api/commission-flags` with `{ "jobId", "paidByCreditCard" }` is limited to Kelly, Sarah, and Admin. The bot API does not accept the flag as an input. It reads the stored mark and returns `paidByCreditCard`, `creditCardFee`, and `adjustedCommission`.
+
+## Manager approvals
+
+Jenny, 2026-12-18: Mike is the manager approver for special-pricing jobs. An approved job pays rate × the commissionable amount. The 10% floor and the half-shortfall reduction do not apply. Fees, travel, lifts, and other excluded lines stay excluded.
+
+`data/source/manager-approvals.json` lists the quote numbers. `npm run data:build` stamps them into the snapshot. Kelly, Sarah, and Admin can approve or unapprove on the calculator. That write is one private Blob object under `swt-manager-approvals/`, keyed the same way as a credit-card flag, and it overrides the snapshot. The JSON records `approved`, `approver` (Mike), `updatedBy` (the admin who saved it), `updatedAt`, and the estimate, job number, quote, and snapshot id.
+
+`GET /api/manager-approvals` (any signed-in user) returns `{ "approvals": { "<key>": { ... } } }`. `POST /api/manager-approvals` with `{ "jobId", "approved" }` is limited to Kelly, Sarah, and Admin. The bot API does not accept the approval as an input. It returns `managerApproved`, `managerApprover`, and a `manager approved` policy when the job was under list.

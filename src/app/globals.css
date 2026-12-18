@@ -194,6 +194,7 @@ input:focus, select:focus { border-color: var(--navy); box-shadow: 0 0 0 3px rgb
 .badge.over, .badge.ok { background: var(--over-bg); color: var(--over); }
 .badge.edit { background: #ece7df; color: var(--muted); }
 .badge.floor { background: var(--navy); color: #fff; }
+.badge.approved { background: var(--over-bg); color: var(--over); }
 .badge.unsold { background: #e7ebf3; color: var(--navy); }
 
 .callout {

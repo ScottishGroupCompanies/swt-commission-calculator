@@ -9,7 +9,7 @@ export type PolicyBranch =
   | "at/over list"
   | "undersold <10%"
   | "undersold >=10% needs manager approval"
-  | "undersold >=10% manager approved"
+  | "manager approved"
   | "not an earner"
   | "not accepted"
   | "list not verified"
@@ -78,6 +78,10 @@ export type CommissionRecord = {
   adjustedCommission: number | null;
   /** Tier commission before the credit-card fee. Equals `commission` when the fee is $0. */
   commissionBeforeCreditCard: number | null;
+  /** True when a manager approved this price in writing and that approval is stored. */
+  managerApproved: boolean;
+  /** Manager who approved the price. Null when the job is not approved. */
+  managerApprover: string | null;
   policy: PolicyBranch;
   /**
    * Later of the Books fetch time and the job-list build time.
@@ -135,6 +139,14 @@ export function policyForJob(
       reason: price.reasons.join(" ") || "Charged amount or list price needs review.",
     };
   }
+  if (price.managerApproved && price.status === "manager_approved") {
+    const who = price.managerApprover ? ` by ${price.managerApprover}` : "";
+    return {
+      policy: "manager approved",
+      commissionable: true,
+      reason: `Manager approved${who}. Commission is the rate times the commissionable amount.`,
+    };
+  }
   if (price.belowFloor && !price.managerApproved) {
     return {
       policy: "undersold >=10% needs manager approval",
@@ -142,18 +154,14 @@ export function policyForJob(
       reason: "Below the 10% floor. Commission is $0 unless a manager approved this price in writing.",
     };
   }
-  if (price.belowFloor && price.managerApproved) {
-    return {
-      policy: "undersold >=10% manager approved",
-      commissionable: true,
-      reason: "Manager approved. Commission is the rate times list minus half the shortfall, and it does not go below $0.",
-    };
-  }
   if (!price.listVerified || price.status === "list_not_verified") {
+    const approval = price.managerApproved
+      ? ` Manager approved${price.managerApprover ? ` by ${price.managerApprover}` : ""}.`
+      : "";
     return {
       policy: "list not verified",
       commissionable: true,
-      reason: "List not verified. Commission is the rep rate times the charged amount.",
+      reason: `List not verified. Commission is the rep rate times the charged amount.${approval}`,
     };
   }
   if (price.status === "undersold") {
@@ -176,7 +184,11 @@ export function policyForJob(
 export function toCommissionRecord(
   job: SnapshotJob,
   snapshot: Pick<CommissionSnapshot, "booksAsOf" | "asOfIso" | "asOf">,
-  options?: { paidByCreditCard?: boolean },
+  options?: {
+    paidByCreditCard?: boolean;
+    managerApproved?: boolean;
+    managerApprover?: string | null;
+  },
 ): CommissionRecord {
   const price = priceSnapshotJob(job, options);
   const branch = policyForJob(job, price);
@@ -209,6 +221,8 @@ export function toCommissionRecord(
     creditCardFee: price.creditCardFee,
     adjustedCommission: price.commission,
     commissionBeforeCreditCard: price.commissionBeforeCreditCard,
+    managerApproved: price.managerApproved,
+    managerApprover: price.managerApprover,
     policy: branch.policy,
     fetchedAt: booksFreshnessIso(snapshot),
     dataAsOf: snapshot.asOf,

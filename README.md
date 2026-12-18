@@ -20,16 +20,18 @@ Only these reps earn commission:
 
 - If the commissionable amount is at or above list, commission = rate × that amount. List $1,000 at 5%, sold for $1,100, pays **$55**.
 - If undersold by less than 10% of list, commission = rate × list − 0.5 × (list − charged). List $1,000 at 5%, sold for $950, pays $50 − $25 = **$25**.
-- If charged is at or under 90% of list, commission is **$0** unless a manager approved the price in writing. With that approval, the undersold formula applies and commission does not go below $0. List $1,000 at 5%, sold for $900, pays **$0**.
+- If charged is at or under 90% of list, commission is **$0** unless a manager approved the price in writing. With that approval, commission is the rate times the commissionable amount: no 10% floor and no half-shortfall reduction. List $1,000 at 5%, sold for $900, pays **$45**. The same approval on a sale less than 10% under list also drops the half-shortfall reduction. List $1,000 at 5%, sold for $950, pays **$47.50** instead of $25.
 - If list cannot be computed, commission = rate × the commissionable amount and the job is marked **list not verified**.
 - A job missing film or square footage is marked **needs review**.
-- Paid by credit card, and the commissionable amount is over $10,000: deduct 2.9% of that amount from the commission base after the list tier is chosen, then apply the rate. The fee cannot move a job into the undersold tiers. At $10,000 or under, the checkbox changes nothing. Example: $20,000 commissionable, fee $580, base $19,420, Blake at 15% pays **$2,913**. For undersold by less than 10% (and a manager-approved sale below the floor), let U be the undersold commission. Its base is U / rate. The fee is subtracted from that base and the rate is applied again: commission = U − rate × fee, and it does not go below $0. The shortfall in U still uses the original list and commissionable amount.
+- Paid by credit card, and the commissionable amount is over $10,000: deduct 2.9% of that amount from the commission base after the list tier is chosen, then apply the rate. The fee cannot move a job into the undersold tiers. At $10,000 or under, the checkbox changes nothing. Example: $20,000 commissionable, fee $580, base $19,420, Blake at 15% pays **$2,913**. For undersold by less than 10% with no manager approval, let U be the undersold commission. Its base is U / rate. The fee is subtracted from that base and the rate is applied again: commission = U − rate × fee, and it does not go below $0. The shortfall in U still uses the original list and commissionable amount. A manager-approved job uses the at-or-over-list fee path: rate × (commissionable amount − fee).
 
 List price is V-10.9 catalog sell $/SF × billed square feet, plus removal ($1.25/SF), C-Bond ($1.25/SF), and French panes ($3 each). An optional list override replaces that total when accounting already knows the pre-fee list.
 
 The math lives in [`src/lib/commission.ts`](src/lib/commission.ts). A future per-rep dashboard should import `priceJob` from that module instead of reimplementing it. [`scripts/engine/commission.py`](scripts/engine/commission.py) is the same policy for the data builder.
 
 Kelly, Sarah, and Admin can mark a job **Paid by credit card**. The mark is stored in the same private Vercel Blob store as the usage log, under the prefix `swt-commission-flags/`, keyed by job number (or the estimate number when the job has no separate job number). Each object records who changed it and when. It is not in this repository. Toggling recalculates in the browser immediately and is still there after the 30-minute snapshot rebuild, because the rebuild does not write that prefix.
+
+Written manager approval is stored two ways, and the page, the read API, and the snapshot all use the same result. [`data/source/manager-approvals.json`](data/source/manager-approvals.json) lists approved quote numbers. It does not store commission amounts. `npm run data:build` stamps `managerApproved`, `managerApprover`, and `managerApprovedOn` onto the matching job. A quote that matches no job, or more than one (a QT and a CO, for example), stops the build. `salesperson`, when set, must match the Books salesperson. Kelly, Sarah, and Admin can also approve or unapprove a job on the calculator. That write goes to the same private Blob store under `swt-manager-approvals/` and overrides the file. The manager on these special-pricing approvals is Mike. To add another approval in git, append a `{ "quoteNumber", "approver", "approvedOn", "salesperson" }` object and run `npm run data:build`.
 
 ## Sign in
 
@@ -60,7 +62,7 @@ Open [http://localhost:3000](http://localhost:3000).
 
 Set `AUTH_SECRET` on the Vercel project (Production, Preview, and Development) before deploying. The snapshot itself needs no other variables. The temporary passwords live in the repo as hashes.
 
-The older lookup needs `BOT_API_KEYS` on Production and Preview. The read API needs `COMMISSION_API_KEY_HASHES` (SHA-256 hex digests only). Connect a private Vercel Blob store so usage history and the per-job credit-card flags are kept. Neither the keys, the hashes, the usage log, nor the flags belong in git. Details are in [`docs/API.md`](docs/API.md) and [`docs/BOT_API.md`](docs/BOT_API.md).
+The older lookup needs `BOT_API_KEYS` on Production and Preview. The read API needs `COMMISSION_API_KEY_HASHES` (SHA-256 hex digests only). Connect a private Vercel Blob store so usage history, the per-job credit-card flags, and live manager-approval overrides are kept. Neither the keys, the hashes, the usage log, nor those flags belong in git. The committed approval list is `data/source/manager-approvals.json`. Details are in [`docs/API.md`](docs/API.md) and [`docs/BOT_API.md`](docs/BOT_API.md).
 
 1. Import this repository as a Next.js project.
 2. Leave the build command as `npm run build` and the output as the Next.js default.

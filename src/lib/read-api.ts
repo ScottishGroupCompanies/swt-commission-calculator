@@ -16,6 +16,12 @@ import {
   readCreditCardFlags,
   type CreditCardFlag,
 } from "@/lib/credit-card-flags";
+import { managerApprovalForJob, type StoredManagerApproval } from "@/lib/manager-approval";
+import {
+  managerApprovalsReadable,
+  readManagerApprovals,
+  type ManagerApprovalRecord,
+} from "@/lib/manager-approvals";
 import { getCommissionDataSource } from "@/lib/data";
 import { booksFreshnessIso } from "@/lib/freshness";
 import { normalizeQuoteNumber, quoteMatches } from "@/lib/quotes";
@@ -32,6 +38,8 @@ const FLAG_LIST = "list not verified";
 const FLAG_REVIEW = "needs review";
 const FLAG_FLOOR = "below 10% floor";
 const FLAG_APPROVAL = "approval needed";
+const FLAG_APPROVED = "manager approved";
+const FLAG_APPROVALS_DOWN = "manager approvals unavailable";
 const FLAG_UNSOLD = "not sold";
 const FLAG_EARNER = "not an earner";
 const FLAG_UNVERIFIED = "commissionable amount not verified";
@@ -77,6 +85,10 @@ export type JobListItem = {
   commissionBeforeCreditCard: number | null;
   paidByCreditCard: boolean;
   creditCardFee: number;
+  /** True when a stored manager approval applies to this job. */
+  managerApproved: boolean;
+  /** Manager who approved the price. Null when the job is not approved. */
+  managerApprover: string | null;
   commissionable: boolean;
   flags: string[];
 };
@@ -105,6 +117,10 @@ export type ValidateResponse = {
   list: number | null;
   tier: string | null;
   flags: string[];
+  /** True when a stored manager approval applies. */
+  managerApproved: boolean;
+  /** Manager who approved the price. Null when the job is not approved. */
+  managerApprover: string | null;
   reasons: string[];
   dataFetchedAt: string;
   nextSyncHint: string;
@@ -127,7 +143,9 @@ type Priced = {
 type Loaded = {
   snapshot: CommissionSnapshot;
   flags: Record<string, CreditCardFlag>;
+  approvals: Record<string, ManagerApprovalRecord>;
   readable: boolean;
+  approvalsReadable: boolean;
   fetchedAt: string;
 };
 
@@ -217,17 +235,29 @@ function businessFlags(job: SnapshotJob, price: JobPriceResult): string[] {
   if (price.notSold) flags.push(FLAG_UNSOLD);
   else if (!price.listVerified) flags.push(FLAG_LIST);
   if (price.needsReview) flags.push(FLAG_REVIEW);
-  if (price.belowFloor) flags.push(FLAG_FLOOR);
-  if (price.belowFloor && !price.managerApproved) flags.push(FLAG_APPROVAL);
+  if (price.managerApproved) flags.push(FLAG_APPROVED);
+  if (price.belowFloor && !price.managerApproved) {
+    flags.push(FLAG_FLOOR);
+    flags.push(FLAG_APPROVAL);
+  }
   if (!price.notSold && !findRep(job.salesperson)) flags.push(FLAG_EARNER);
   if (job.commissionableAmountVerified === false) flags.push(FLAG_UNVERIFIED);
   if (job.lineItemsAvailable === false) flags.push(FLAG_NO_LINES);
   return flags;
 }
 
-function priceOne(job: SnapshotJob, flags: Record<string, CreditCardFlag>): Priced {
+function priceOne(
+  job: SnapshotJob,
+  flags: Record<string, CreditCardFlag>,
+  approvals: Record<string, StoredManagerApproval>,
+): Priced {
   const paidByCreditCard = flagForJob(job, flags)?.paidByCreditCard === true;
-  const price = priceSnapshotJob(job, { paidByCreditCard });
+  const approval = managerApprovalForJob(job, approvals);
+  const price = priceSnapshotJob(job, {
+    paidByCreditCard,
+    managerApproved: approval.approved,
+    managerApprover: approval.approver,
+  });
   return {
     job,
     price,
@@ -264,6 +294,8 @@ function listItem(priced: Priced): JobListItem {
     commissionBeforeCreditCard: price.commissionBeforeCreditCard,
     paidByCreditCard: price.paidByCreditCard,
     creditCardFee: price.creditCardFee,
+    managerApproved: price.managerApproved,
+    managerApprover: price.managerApprover,
     commissionable: branch.commissionable,
     flags,
   };
@@ -299,14 +331,17 @@ function detailItem(priced: Priced): JobDetail {
 }
 
 async function loadData(): Promise<Loaded> {
-  const [snapshot, flags] = await Promise.all([
+  const [snapshot, flags, approvals] = await Promise.all([
     getCommissionDataSource().loadSnapshot(),
     readCreditCardFlags(),
+    readManagerApprovals(),
   ]);
   return {
     snapshot,
     flags,
+    approvals,
     readable: creditCardFlagsReadable(),
+    approvalsReadable: managerApprovalsReadable(),
     fetchedAt: booksFreshnessIso(snapshot),
   };
 }
@@ -323,6 +358,7 @@ function envelope(loaded: Loaded, extra: Record<string, unknown>) {
     fetchedAt: loaded.fetchedAt,
     dataAsOf: loaded.snapshot.asOf,
     creditCardFlagsReadable: loaded.readable,
+    managerApprovalsReadable: loaded.approvalsReadable,
     ...extra,
   };
 }
@@ -381,7 +417,7 @@ export async function listJobs(params: URLSearchParams) {
       matched: matched.length,
       count: page.length,
       truncated: matched.length > page.length,
-      jobs: page.map((job) => listItem(priceOne(job, loaded.flags))),
+      jobs: page.map((job) => listItem(priceOne(job, loaded.flags, loaded.approvals))),
     }),
     200,
   );
@@ -406,7 +442,7 @@ export async function jobDetail(quoteNumber: string) {
   return json(
     envelope(loaded, {
       count: matches.length,
-      jobs: matches.map((job) => detailItem(priceOne(job, loaded.flags))),
+      jobs: matches.map((job) => detailItem(priceOne(job, loaded.flags, loaded.approvals))),
     }),
     200,
   );
@@ -439,7 +475,7 @@ export async function repSummary(repValue: string, params: URLSearchParams) {
       if (to && (!job.acceptedDate || job.acceptedDate > to)) return false;
       return true;
     })
-    .map((job) => priceOne(job, loaded.flags));
+    .map((job) => priceOne(job, loaded.flags, loaded.approvals));
 
   const totals = {
     jobs: jobs.length,
@@ -606,9 +642,15 @@ function explain(priced: Priced, input: ValidateInput, repMismatch: boolean): st
     const text = price.reasons.filter(Boolean).join(" ");
     if (text) reasons.push(text);
   }
+  if (price.managerApproved && price.status === "manager_approved") {
+    const who = price.managerApprover ? ` by ${price.managerApprover}` : "";
+    reasons.push(
+      `Manager approved${who}. Commission is the rate times the commissionable amount.`,
+    );
+  }
   if (price.belowFloor && !price.managerApproved) {
     reasons.push(
-      "Below the 10% floor. Commission is $0 unless a manager approved this price in writing. That approval is not stored on the server.",
+      "Below the 10% floor. Commission is $0 unless a manager approved this price in writing.",
     );
   }
   if (price.paidByCreditCard && price.creditCardFee > 0) {
@@ -672,6 +714,8 @@ function fromPriced(
     list: priced.price.listPrice,
     tier: priced.branch.policy,
     flags: priced.flags,
+    managerApproved: priced.price.managerApproved,
+    managerApprover: priced.price.managerApprover,
     reasons: explain(priced, input, repMismatch),
     dataFetchedAt: fetchedAt,
     nextSyncHint: syncHint(fetchedAt, false),
@@ -736,6 +780,8 @@ function pendingResponse(input: ValidateInput, fetchedAt: string): ValidateRespo
     list: null,
     tier: null,
     flags: [],
+    managerApproved: false,
+    managerApprover: null,
     reasons: ["This quote is not in the calculator data yet."],
     dataFetchedAt: fetchedAt,
     nextSyncHint: syncHint(fetchedAt, true),
@@ -751,6 +797,7 @@ function repMismatchResponse(pool: Priced[], input: ValidateInput, fetchedAt: st
   const books = shared(pool.map((priced) => priced.job.quoteStatus));
   const rep = shared(pool.map((priced) => priced.job.salesperson));
   const expectedCommission = expected.same ? expected.value : null;
+  const approval = sharedApproval(pool);
   return {
     quote: pool[0].job.zoho || input.quote,
     rep: rep.same ? rep.value : null,
@@ -763,6 +810,8 @@ function repMismatchResponse(pool: Priced[], input: ValidateInput, fetchedAt: st
     list: list.same ? list.value : null,
     tier: tier.same ? tier.value : null,
     flags: union(pool.map((priced) => priced.flags)),
+    managerApproved: approval.managerApproved,
+    managerApprover: approval.managerApprover,
     reasons: [
       `Submitted rep "${input.rep}" does not match the Books salesperson${names.length > 1 ? "s" : ""} ${names
         .map((name) => `"${name}"`)
@@ -774,8 +823,20 @@ function repMismatchResponse(pool: Priced[], input: ValidateInput, fetchedAt: st
   };
 }
 
+function sharedApproval(pool: Priced[]): { managerApproved: boolean; managerApprover: string | null } {
+  if (!pool.every((priced) => priced.price.managerApproved)) {
+    return { managerApproved: false, managerApprover: null };
+  }
+  const approver = shared(pool.map((priced) => priced.price.managerApprover));
+  return {
+    managerApproved: true,
+    managerApprover: approver.same ? approver.value : null,
+  };
+}
+
 function ambiguousResponse(pool: Priced[], input: ValidateInput, fetchedAt: string): ValidateResponse {
   const names = [...new Set(pool.map((priced) => priced.job.salesperson || "unknown"))];
+  const approval = sharedApproval(pool);
   return {
     quote: pool[0].job.zoho || input.quote,
     rep: names.length === 1 ? names[0] : null,
@@ -788,6 +849,8 @@ function ambiguousResponse(pool: Priced[], input: ValidateInput, fetchedAt: stri
     list: null,
     tier: null,
     flags: union(pool.map((priced) => priced.flags)),
+    managerApproved: approval.managerApproved,
+    managerApprover: approval.managerApprover,
     reasons: [
       `This quote is on ${pool.length} jobs and those jobs do not share a commission result.`,
       `Books salesperson${names.length > 1 ? "s" : ""}: ${names.join(", ")}.`,
@@ -821,15 +884,37 @@ function applyFlagAvailability(body: ValidateResponse, readable: boolean, charge
   return { ...body, status, flags, reasons };
 }
 
+function applyApprovalAvailability(body: ValidateResponse, readable: boolean): ValidateResponse {
+  if (readable) return body;
+  const flags = body.flags.includes(FLAG_APPROVALS_DOWN) ? body.flags : [...body.flags, FLAG_APPROVALS_DOWN];
+  if (body.status === "pending") return { ...body, flags };
+  return {
+    ...body,
+    flags,
+    reasons: [
+      ...body.reasons,
+      "Manager-approval records could not be read from the private store. Approvals saved in the snapshot were still applied.",
+    ],
+  };
+}
+
+function finishValidate(
+  body: ValidateResponse,
+  loaded: Loaded,
+  charged: Array<number | null>,
+): ValidateResponse {
+  return applyApprovalAvailability(applyFlagAvailability(body, loaded.readable, charged), loaded.approvalsReadable);
+}
+
 function validatePool(pool: Priced[], input: ValidateInput, loaded: Loaded): ValidateResponse {
-  if (pool.length === 0) return applyFlagAvailability(pendingResponse(input, loaded.fetchedAt), loaded.readable, []);
+  if (pool.length === 0) return finishValidate(pendingResponse(input, loaded.fetchedAt), loaded, []);
   let candidates = pool;
   if (input.rep) {
     const matched = candidates.filter((priced) => repsEquivalent(input.rep!, priced.job.salesperson));
     if (matched.length === 0) {
-      return applyFlagAvailability(
+      return finishValidate(
         repMismatchResponse(candidates, input, loaded.fetchedAt),
-        loaded.readable,
+        loaded,
         candidates.map((priced) => priced.price.charged),
       );
     }
@@ -853,9 +938,9 @@ function validatePool(pool: Priced[], input: ValidateInput, loaded: Loaded): Val
   } else {
     body = ambiguousResponse(candidates, input, loaded.fetchedAt);
   }
-  return applyFlagAvailability(
+  return finishValidate(
     body,
-    loaded.readable,
+    loaded,
     candidates.map((priced) => priced.price.charged),
   );
 }
@@ -865,7 +950,7 @@ export async function validateCommission(input: ValidateInput) {
   const pool = loaded.snapshot.jobs
     .filter((job) => quoteIdentityMatches(job, input.quote))
     .sort(compareJobs)
-    .map((job) => priceOne(job, loaded.flags));
+    .map((job) => priceOne(job, loaded.flags, loaded.approvals));
   return json(validatePool(pool, input, loaded), 200);
 }
 

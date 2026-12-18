@@ -15,6 +15,12 @@ import { booksDataLabel } from "@/lib/freshness";
 import { formatMoney, formatRate, formatSell } from "@/lib/format";
 import { isAdmin } from "@/lib/auth/access";
 import { creditCardFlagKey, flagForJob, type StoredCreditCardFlag } from "@/lib/credit-card-flag";
+import {
+  MANAGER_APPROVER,
+  managerApprovalForJob,
+  managerApprovalKey,
+  type StoredManagerApproval,
+} from "@/lib/manager-approval";
 import { isSoldQuoteStatus, quoteMatches } from "@/lib/quotes";
 import { priceSnapshotJob } from "@/lib/snapshot-price";
 import type { CatalogFilm, CommissionSnapshot, SnapshotJob } from "@/lib/types";
@@ -38,7 +44,6 @@ type JobEdit = {
   charged: string;
   frenchPanes: string;
   listOverride: string;
-  managerApproved: boolean;
   lines: LineEdit[];
 };
 
@@ -93,18 +98,25 @@ function jobToEdit(job: SnapshotJob): JobEdit {
     charged: String(job.charged),
     frenchPanes: "0",
     listOverride: "",
-    managerApproved: false,
     lines,
   };
 }
 
-function priceEdit(rate: number, edit: JobEdit, sold: boolean, paidByCreditCard: boolean): JobPriceResult {
+function priceEdit(
+  rate: number,
+  edit: JobEdit,
+  sold: boolean,
+  paidByCreditCard: boolean,
+  managerApproved: boolean,
+  managerApprover: string | null,
+): JobPriceResult {
   return priceJob({
     rate,
     charged: parseNumber(edit.charged),
     frenchPanes: parseFrench(edit.frenchPanes),
     listOverride: parseNumber(edit.listOverride),
-    managerApproved: edit.managerApproved,
+    managerApproved,
+    managerApprover,
     sold,
     paidByCreditCard,
     lines: edit.lines.map((line) => ({
@@ -128,6 +140,7 @@ function cardNote(result: JobPriceResult): string {
 }
 
 function explain(result: JobPriceResult, rateLabel: string): string {
+  const who = result.managerApprover ? ` by ${result.managerApprover}` : "";
   let text: string;
   if (result.notSold) {
     text = "Not sold in Zoho Books — no commission.";
@@ -135,10 +148,11 @@ function explain(result: JobPriceResult, rateLabel: string): string {
     text = "Enter the pre-fee amount charged to calculate commission.";
   } else if (!result.listVerified) {
     text = `List not verified. Commission is ${rateLabel} of the charged amount.`;
+    if (result.managerApproved) text += ` Manager approved${who}.`;
+  } else if (result.status === "manager_approved") {
+    text = `Manager approved${who}. Commission is ${rateLabel} of the commissionable amount.`;
   } else if (result.belowFloor && !result.managerApproved) {
     text = "Below the 10% floor. Commission is $0 unless a manager approved this price in writing.";
-  } else if (result.belowFloor && result.managerApproved) {
-    text = `Manager approved. Commission is ${rateLabel} of list minus half the shortfall, and it does not go below $0.`;
   } else if (result.status === "undersold") {
     text = `Undersold by less than 10%. Commission is ${rateLabel} of list minus half the shortfall.`;
   } else if (result.status === "oversold") {
@@ -163,8 +177,13 @@ export function Calculator({
   const [flags, setFlags] = useState<Record<string, StoredCreditCardFlag>>({});
   const [flagsStatus, setFlagsStatus] = useState<"loading" | "ready" | "error">("loading");
   const [flagError, setFlagError] = useState<string | null>(null);
+  const [approvals, setApprovals] = useState<Record<string, StoredManagerApproval>>({});
+  const [approvalsStatus, setApprovalsStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [approvalError, setApprovalError] = useState<string | null>(null);
   const [savingJobId, setSavingJobId] = useState<string | null>(null);
+  const [savingApprovalId, setSavingApprovalId] = useState<string | null>(null);
   const saveSeq = useRef<Record<string, number>>({});
+  const approvalSeq = useRef<Record<string, number>>({});
   const admin = isAdmin(username);
 
   useEffect(() => {
@@ -182,6 +201,27 @@ export function Calculator({
       .catch(() => {
         if (cancelled) return;
         setFlagsStatus("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/manager-approvals", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("approvals");
+        return (await response.json()) as { approvals?: Record<string, StoredManagerApproval> };
+      })
+      .then((body) => {
+        if (cancelled) return;
+        setApprovals(body.approvals ?? {});
+        setApprovalsStatus("ready");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setApprovalsStatus("error");
       });
     return () => {
       cancelled = true;
@@ -214,12 +254,21 @@ export function Calculator({
   const paidByCreditCard = selected
     ? flagForJob(selected, flags)?.paidByCreditCard === true
     : false;
+  const approval = selected ? managerApprovalForJob(selected, approvals) : null;
+  const recordedApproval = selected ? flagForJob(selected, approvals) : null;
   const live = useMemo(
     () =>
       edit && selected
-        ? priceEdit(rep.rate, edit, isSoldQuoteStatus(selected.quoteStatus), paidByCreditCard)
+        ? priceEdit(
+            rep.rate,
+            edit,
+            isSoldQuoteStatus(selected.quoteStatus),
+            paidByCreditCard,
+            approval?.approved === true,
+            approval?.approver ?? null,
+          )
         : null,
-    [edit, rep.rate, selected, paidByCreditCard],
+    [edit, rep.rate, selected, paidByCreditCard, approval],
   );
   const dirty = selected ? edits[selected.id] != null : false;
   const rateLabel = formatRate(rep.rate);
@@ -297,6 +346,64 @@ export function Calculator({
     }
   }
 
+  async function setManagerApproval(job: SnapshotJob, nextApproved: boolean) {
+    const key = managerApprovalKey(job);
+    if (!key) return;
+    const seq = (approvalSeq.current[job.id] ?? 0) + 1;
+    approvalSeq.current[job.id] = seq;
+    const previous = approvals[key];
+    setApprovalError(null);
+    setSavingApprovalId(job.id);
+    setApprovals((current) => ({
+      ...current,
+      [key]: {
+        approved: nextApproved,
+        approver: MANAGER_APPROVER,
+        updatedBy: username,
+        updatedAt: new Date().toISOString(),
+        estimateNumber: job.estimateNumber,
+        jobNumber: job.jobNumber,
+        quoteNumber: job.zoho,
+        jobId: job.id,
+      },
+    }));
+    try {
+      const response = await fetch("/api/manager-approvals", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jobId: job.id, approved: nextApproved }),
+      });
+      const body = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        key?: string;
+        approval?: StoredManagerApproval;
+      };
+      if (approvalSeq.current[job.id] !== seq) return;
+      if (!response.ok || !body.approval || !body.key) {
+        setApprovals((current) => {
+          const restored = { ...current };
+          if (previous) restored[key] = previous;
+          else delete restored[key];
+          return restored;
+        });
+        setApprovalError(body.error || "Could not save the manager approval.");
+        return;
+      }
+      setApprovals((current) => ({ ...current, [body.key!]: body.approval! }));
+    } catch {
+      if (approvalSeq.current[job.id] !== seq) return;
+      setApprovals((current) => {
+        const restored = { ...current };
+        if (previous) restored[key] = previous;
+        else delete restored[key];
+        return restored;
+      });
+      setApprovalError("Could not save the manager approval.");
+    } finally {
+      if (approvalSeq.current[job.id] === seq) setSavingApprovalId(null);
+    }
+  }
+
   return (
     <div className="wrap">
       <header className="mast">
@@ -359,7 +466,11 @@ export function Calculator({
               ) : (
                 <ul aria-label="Matching jobs">
                   {matches.map((job) => {
-                    const preview = priceSnapshotJob(job);
+                    const previewApproval = managerApprovalForJob(job, approvals);
+                    const preview = priceSnapshotJob(job, {
+                      managerApproved: previewApproval.approved,
+                      managerApprover: previewApproval.approver,
+                    });
                     return (
                       <li key={job.id}>
                         <button type="button" onClick={() => pickJob(job)}>
@@ -373,7 +484,8 @@ export function Calculator({
                             {preview.notSold ? " · Not sold" : ""}
                             {preview.needsReview ? " · Needs review" : ""}
                             {!preview.notSold && !preview.listVerified ? " · List not verified" : ""}
-                            {preview.belowFloor ? " · Below 10% floor" : ""}
+                            {preview.managerApproved ? ` · Manager approved · ${preview.managerApprover || MANAGER_APPROVER}` : ""}
+                            {preview.belowFloor && !preview.managerApproved ? " · Below 10% floor" : ""}
                             {job.commissionableAmountVerified === false ? " · Commissionable amount not verified" : ""}
                             {job.lineItemsAvailable === false ? " · Line items not available" : ""}
                           </span>
@@ -413,7 +525,14 @@ export function Calculator({
                 {!live.notSold && !live.listVerified ? (
                   <span className="badge unverified">List not verified</span>
                 ) : null}
-                {!live.notSold && live.belowFloor ? <span className="badge floor">Below 10% floor</span> : null}
+                {!live.notSold && live.managerApproved ? (
+                  <span className="badge approved">
+                    Manager approved · {live.managerApprover || MANAGER_APPROVER}
+                  </span>
+                ) : null}
+                {!live.notSold && live.belowFloor && !live.managerApproved ? (
+                  <span className="badge floor">Below 10% floor</span>
+                ) : null}
                 {!live.notSold && live.listVerified && live.status === "undersold" ? (
                   <span className="badge under">Undersold</span>
                 ) : null}
@@ -632,19 +751,45 @@ export function Calculator({
               </div>
               <div className="field">
                 <span className="check-caption">Manager approval</span>
-                <label className={live.belowFloor && !edit.managerApproved ? "approval hot" : "approval"}>
+                <label
+                  className={
+                    !admin
+                      ? "approval locked"
+                      : live.belowFloor && !live.managerApproved
+                        ? "approval hot"
+                        : "approval"
+                  }
+                >
                   <input
                     type="checkbox"
-                    checked={edit.managerApproved}
-                    onChange={(event) =>
-                      updateEdit(selected, (current) => ({
-                        ...current,
-                        managerApproved: event.target.checked,
-                      }))
-                    }
+                    checked={approval?.approved === true}
+                    disabled={!admin || approvalsStatus !== "ready" || savingApprovalId === selected.id}
+                    onChange={(event) => setManagerApproval(selected, event.target.checked)}
                   />
                   Manager approved in writing
                 </label>
+                {approvalsStatus === "loading" ? (
+                  <p className="hint">Loading the saved manager approval.</p>
+                ) : null}
+                {approvalsStatus === "error" ? (
+                  <p className="hint">
+                    The saved manager approval could not be loaded. Refresh before changing it.
+                    Approvals in the snapshot still apply.
+                  </p>
+                ) : null}
+                {approvalError ? <p className="hint">{approvalError}</p> : null}
+                {approval?.approved ? (
+                  <p className="hint">Approver {approval.approver || MANAGER_APPROVER}.</p>
+                ) : null}
+                {!admin ? <p className="hint">Only an admin can change this.</p> : null}
+                {recordedApproval ? (
+                  <p className="hint">
+                    Last change {recordedApproval.updatedBy} ·{" "}
+                    {new Date(recordedApproval.updatedAt || "").toLocaleString()}
+                  </p>
+                ) : selected.managerApprovedOn ? (
+                  <p className="hint">Recorded {selected.managerApprovedOn}.</p>
+                ) : null}
               </div>
               <div className="field">
                 <span className="check-caption">Payment</span>
@@ -822,18 +967,21 @@ export function Calculator({
           undersold by less than 10% of list, commission is the rate times list minus half the
           shortfall. Example: list $1,000 at 5%, sold for $950, pays $50 − $25 = $25. If the
           commissionable amount is 10% or more below list, commission is $0 unless a manager
-          approved the price in writing. With that approval, the undersold formula applies and
-          commission does not go below $0. Example: list $1,000 at 5%, sold for $900, pays $0. If
-          list cannot be computed, commission is the rate times the commissionable amount and the
-          job is marked list not verified. A job missing film or square footage is marked needs
-          review.
+          approved the price in writing. With that approval, commission is the rate times the
+          commissionable amount, with no 10% floor and no half-shortfall reduction. Example:
+          list $1,000 at 5%, sold for $900, pays $45. The same approval on a $950 sale pays
+          $47.50. If list cannot be computed, commission is the rate times the commissionable
+          amount and the job is marked list not verified. A job missing film or square footage
+          is marked needs review.
           When a job is marked paid by credit card and its commissionable amount is over $10,000,
           a 2.9% fee on that amount is deducted from the commission base after the list tier is
           chosen, then the rate is applied. Example: $20,000 commissionable, fee $580, base
           $19,420, Blake at 15% pays $2,913. At $10,000 or under, the checkbox does not change
           the commission. The fee cannot push a job into the undersold tiers. For an undersold
-          job under 10%, the fee is subtracted from the commission base that the undersold
-          formula already produced (commission = that result minus the rate times the fee).
+          job under 10% with no manager approval, the fee is subtracted from the commission
+          base that the undersold formula already produced (commission = that result minus the
+          rate times the fee). A manager-approved job uses the same fee path as a sale at list:
+          the rate times the commissionable amount minus the fee.
         </p>
       </details>
     </div>

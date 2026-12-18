@@ -8,6 +8,7 @@
  *   data/source/jobs.json              (from scripts/build_commission_data.py, or the checked-in export)
  *   data/source/books-estimates.json   (Books status, dates, salesperson, and line items)
  *   data/source/swt-film-catalog.csv
+ *   data/source/manager-approvals.json (approved quote numbers; stamped onto jobs)
  * Output:
  *   src/data/snapshot.json
  *
@@ -30,11 +31,13 @@ import {
   patchNullAcceptedDate,
   resolveAcceptedDate,
 } from "./merge-estimates.mjs";
+import { applyManagerApprovals } from "./manager-approvals.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const jobsPath = path.join(root, "data/source/jobs.json");
 const booksPath = path.join(root, "data/source/books-estimates.json");
 const catalogPath = path.join(root, "data/source/swt-film-catalog.csv");
+const approvalsPath = path.join(root, "data/source/manager-approvals.json");
 const outPath = path.join(root, "src/data/snapshot.json");
 
 const MONTHS = [
@@ -203,6 +206,9 @@ if (jobs.some((job) => job.charged == null)) {
   throw new Error("A job is missing charged");
 }
 
+const approvalsFile = JSON.parse(readFileSync(approvalsPath, "utf8"));
+const stamped = applyManagerApprovals(jobs, approvalsFile);
+
 const snapshot = {
   asOf: source.asOf,
   asOfIso: source.asOfIso,
@@ -211,7 +217,7 @@ const snapshot = {
   booksAsOf: books.fetchedAt,
   note: "Zoho Books is the source of truth for quote status, accepted date, and salesperson. Commission is paid only when the quote status is accepted or invoiced. Charged amounts are the commissionable portion: window film, film removal, C-Bond, and labor-only install, minus discounts. Fees, travel, lifts, and other non-film extras are excluded. Commission is calculated in the app, not stored in this file.",
   catalog,
-  jobs,
+  jobs: stamped,
 };
 
 let booksAfterPreserve = booksRaw;
@@ -241,8 +247,9 @@ console.log(
       booksEstimates: byEstimateId.size,
       booksJobsAdded: (supplemental.jobs || []).length,
       missingLineItems: supplemental.missingLineItems || [],
-      commissionableUnverified: jobs.filter((job) => job.commissionableAmountVerified === false).length,
-      lineItemsMissing: jobs.filter((job) => job.lineItemsAvailable === false).length,
+      commissionableUnverified: stamped.filter((job) => job.commissionableAmountVerified === false).length,
+      lineItemsMissing: stamped.filter((job) => job.lineItemsAvailable === false).length,
+      managerApprovals: stamped.filter((job) => job.managerApproved).map((job) => job.zoho),
       withQuote: snapshot.jobs.filter((job) => job.quoteStatus).length,
       acceptedDatesPreserved: [...seenPreserved],
     },

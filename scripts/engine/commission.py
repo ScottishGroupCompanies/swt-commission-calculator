@@ -12,17 +12,20 @@ Commission is never negative.
 
 If charged >= list:
     commission = rate × charged
-If undersold by less than 10% of list:
+If undersold by less than 10% of list, and not manager_approved:
     commission = rate × list − 0.5 × (list − charged)
-If charged <= 90% of list:
-    commission = 0 unless manager_approved, which uses the undersold formula
+If charged <= 90% of list, and not manager_approved:
+    commission = 0
+If manager_approved and charged is under list:
+    commission = rate × charged (no 10% floor, no half-shortfall reduction)
 If list cannot be computed:
     commission = rate × charged, listVerified=False ("list not verified")
 
 Paid by credit card, and the commissionable amount is over $10,000:
     The tier above is chosen first. Then fee = 2.9% of the commissionable amount.
-    At/over list (and list not verified): commission = rate × (commissionable − fee).
-    Undersold formula U: commission = round(U − rate × fee), floored at $0.
+    At/over list, list not verified, and a manager-approved undersold job:
+        commission = rate × (commissionable − fee).
+    Unapproved undersold formula U: commission = round(U − rate × fee), floored at $0.
     $10,000 or under: the mark changes nothing.
     Example: $20,000 commissionable, Blake 15% → fee $580, base $19,420, pay $2,913.
 """
@@ -80,9 +83,11 @@ def _apply_credit_card(result: dict[str, Any], paid_by_credit_card: bool) -> dic
     At/over list and list-not-verified:
         commission base = commissionable − fee
         commission = rate × commission base
-    Undersold formula (U is the already-rounded undersold commission):
+    Unapproved undersold formula (U is the already-rounded undersold commission):
         commission = round(U − rate × fee), floored at $0
         which is rate × (U / rate − fee). The shortfall is not recomputed.
+    A manager-approved undersold job sets commissionBase, so it uses the
+    at/over-list path: rate × (commissionable − fee).
     """
     flagged = bool(paid_by_credit_card)
     before = result.get("commission")
@@ -191,20 +196,33 @@ def _commission_tier(
         }
 
     below = is_below_list_floor(list_price, charged_rounded)
+    if approved:
+        return {
+            "listPrice": list_price,
+            "charged": charged_rounded,
+            "difference": difference,
+            "commissionBase": charged_rounded,
+            "commission": max(0.0, _round_money(rate * charged_rounded)),
+            "rate": rate,
+            "status": "manager_approved",
+            "listVerified": True,
+            "belowFloor": below,
+            "managerApproved": True,
+            "reason": None,
+        }
     formula = undersold_commission(rate, list_price, charged_rounded)
-    waived = below and not approved
     return {
         "listPrice": list_price,
         "charged": charged_rounded,
         "difference": difference,
         "commissionBase": None,
-        "commission": 0.0 if waived else formula,
+        "commission": 0.0 if below else formula,
         "rate": rate,
         "status": "below_floor" if below else "undersold",
         "listVerified": True,
         "belowFloor": below,
-        "managerApproved": approved,
-        "reason": "below 10% floor" if waived else None,
+        "managerApproved": False,
+        "reason": "below 10% floor" if below else None,
     }
 
 

@@ -16,6 +16,7 @@ import {
 import { allowRequest, rateLimits, resetRateLimits } from "@/lib/rate-limit";
 import { priceSnapshotJob } from "@/lib/snapshot-price";
 import { resetCreditCardFlagsForTests, writeCreditCardFlag } from "@/lib/credit-card-flags";
+import { resetManagerApprovalsForTests } from "@/lib/manager-approvals";
 import { creditCardFlagKey } from "@/lib/credit-card-flag";
 import { creditCardProcessingFee } from "@/lib/commission";
 import type { CommissionSnapshot, SnapshotJob } from "@/lib/types";
@@ -75,6 +76,7 @@ beforeEach(() => {
   resetRateLimits();
   resetUsageForTests();
   resetCreditCardFlagsForTests();
+  resetManagerApprovalsForTests();
   rateLimits.validPerMinute = 60;
   rateLimits.invalidPerMinute = 30;
 });
@@ -85,6 +87,7 @@ afterEach(() => {
   resetRateLimits();
   resetUsageForTests();
   resetCreditCardFlagsForTests();
+  resetManagerApprovalsForTests();
   vi.restoreAllMocks();
 });
 

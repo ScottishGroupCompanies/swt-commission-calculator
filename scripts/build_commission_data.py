@@ -382,7 +382,8 @@ def commission(rate, list_prefee, charged_prefee):
 
     charged >= list → commission = rate × charged
     undersold by < 10% → rate × list − 0.5 × shortfall
-    charged <= 90% of list → $0 unless a manager approved in writing
+    charged <= 90% of list → $0
+    manager approved and under list → rate × charged
     no list → rate × charged (list not verified)
     """
     import sys
@@ -400,7 +401,7 @@ def commission(rate, list_prefee, charged_prefee):
             sale = round(rate * charged_prefee, 2)
             ou = 0.0
         else:
-            # Mild undersell and the approved floor both use rate × list − half the shortfall.
+            # Unapproved mild undersell uses rate × list − half the shortfall.
             sale = round(rate * r["listPrice"], 2)
             ou = round(r["commission"] - sale, 2)
     elif not r["listVerified"] and charged_prefee is not None:
@@ -526,7 +527,7 @@ def assemble():
         "asOf": as_of,
         "asOfIso": datetime.now().astimezone().isoformat(),
         "rates": RATES,
-        "policyNote": "Commission is $0 when charged is 10% or more below list, unless a manager approved the price in writing. Pay is never negative.",
+        "policyNote": "Commission is $0 when charged is 10% or more below list, unless a manager approved the price in writing. An approval pays the rate times the commissionable amount. Pay is never negative.",
         "jobCount": len(jobs_out),
         "flaggedCount": flagged,
         "withLinesCount": with_lines,

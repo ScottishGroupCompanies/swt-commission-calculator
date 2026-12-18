@@ -81,6 +81,15 @@ export type SnapshotJob = {
   estimateNumber: string | null;
   /** Zoho Books estimate status, lowercased. Null when the quote was not found. */
   quoteStatus: string | null;
+  /**
+   * Written manager approval from data/source/manager-approvals.json.
+   * A live admin override in the private Blob store can replace this.
+   */
+  managerApproved?: boolean;
+  /** Manager who approved the price. Mike for the special-pricing list. */
+  managerApprover?: string | null;
+  /** YYYY-MM-DD the approval was recorded in the approvals file. */
+  managerApprovedOn?: string | null;
   films: SnapshotFilmLine[];
 };
 

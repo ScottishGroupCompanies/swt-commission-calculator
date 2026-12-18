@@ -1,6 +1,6 @@
 # Commission read API
 
-Read-only JSON for an external assistant (Sarah's bot). It uses the same snapshot and the same `priceSnapshotJob` rules as the calculator: manager approval off, French panes at 0, no list override. Commission is on window film, film removal, C-Bond, and labor-only install, minus discounts. The 4% fee, travel, mileage, lifts, equipment rental, permits, parking, and other non-film extras are excluded.
+Read-only JSON for an external assistant (Sarah's bot). It uses the same snapshot and the same `priceSnapshotJob` rules as the calculator, including stored manager approvals. French panes stay at 0 and there is no list override. Commission is on window film, film removal, C-Bond, and labor-only install, minus discounts. The 4% fee, travel, mileage, lifts, equipment rental, permits, parking, and other non-film extras are excluded.
 
 The paid-by-credit-card mark is read from the private Blob store when that store is available. The 2.9% rule matches the calculator: the tier is chosen first, and the fee (2.9% of the commissionable amount) is deducted only when the mark is on and that amount is over $10,000.
 
@@ -97,7 +97,7 @@ In the current snapshot, WT-03656 is invoiced for Dana, the commissionable amoun
   "tier": "undersold >=10% needs manager approval",
   "flags": ["below 10% floor", "approval needed"],
   "reasons": [
-    "Below the 10% floor. Commission is $0 unless a manager approved this price in writing. That approval is not stored on the server.",
+    "Below the 10% floor. Commission is $0 unless a manager approved this price in writing.",
     "Submitted commission does not match the calculator."
   ],
   "dataFetchedAt": "2026-11-30T16:16:39Z",
@@ -113,22 +113,24 @@ In the current snapshot, WT-03656 is invoiced for Dana, the commissionable amoun
 | --- | --- |
 | `pending` | The quote is not in the snapshot yet. HTTP 200. Retry after the next sync. |
 | `mismatch` | A job was found and the submitted rep is not that job's salesperson. |
-| `not_commissionable` | Not accepted or invoiced (including declined and sent), the salesperson is not Dana, Amy, Blake, Scott, or John, or the rule pays $0 (10% or more under list without a stored manager approval). |
+| `not_commissionable` | Not accepted or invoiced (including declined and sent), the salesperson is not Dana, Amy, Blake, Scott, or John, or the rule pays $0 (10% or more under list without a stored manager approval). A stored approval makes the job commissionable at rate × the commissionable amount. |
 | `needs_review` | The calculator flags the row: list not verified, missing film or square footage, commissionable amount not verified, or line items not available. |
 | `mismatch` | The rep matches, the row is payable, and the submitted commission or amount differs by more than $0.01. |
 | `valid` | The job is commissionable, it does not need review, and every submitted number is within $0.01. If commission and amount were both omitted, that is enough. |
 
 A difference is still returned when the status is `not_commissionable` or `needs_review`, and `reasons` says so. Do not pay a row unless the status is `valid`.
 
-`tier` is the calculator branch: `at/over list`, `undersold <10%`, `undersold >=10% needs manager approval`, `not an earner`, `not accepted`, `list not verified`, or `needs review`.
+`tier` is the calculator branch: `at/over list`, `undersold <10%`, `undersold >=10% needs manager approval`, `manager approved`, `not an earner`, `not accepted`, `list not verified`, or `needs review`. `manager approved` means a stored approval applies and the job was under list, so commission is the rate times the commissionable amount.
 
-`flags` can include `paid by credit card`, `credit card fee`, `list not verified`, `needs review`, `below 10% floor`, `approval needed`, `not sold`, `not an earner`, `commissionable amount not verified`, `line items not available`, and `credit card flags unavailable`.
+`managerApproved` is true when that approval is in effect. `managerApprover` is the manager's name (Mike for the special-pricing list), or null when the job is not approved.
+
+`flags` can include `paid by credit card`, `credit card fee`, `list not verified`, `needs review`, `below 10% floor`, `approval needed`, `manager approved`, `not sold`, `not an earner`, `commissionable amount not verified`, `line items not available`, `credit card flags unavailable`, and `manager approvals unavailable`. An approved job does not also carry `below 10% floor` or `approval needed`.
 
 Two jobs can share a quote number. When they price the same way, one result is returned and `reasons` says how many jobs that was. When they do not, the status is `needs_review` and no single commission is claimed. The response has no job id.
 
 `amount` is the commissionable amount. If the sheet sent the full Books quote (the total that includes the 4% fee), `reasons` says it matched the full quote rather than the commissionable amount.
 
-Manager approval, list override, French pane counts, and edited film or square footage exist only in the browser. They are not stored, so this API cannot apply them. A below-floor job stays at $0 here.
+List override, French pane counts, and edited film or square footage exist only in the browser. They are not stored. Manager approval is stored: the snapshot carries approvals from `data/source/manager-approvals.json`, and an admin approve or unapprove on the calculator overrides that from the private Blob store. This API applies the same approval the calculator shows before anyone edits the film or the amount.
 
 ## List jobs
 
@@ -261,8 +263,8 @@ The flag is not an input. Sending `paidByCreditCard` to validate does not change
 
 ## What this API cannot see
 
-- Written manager approval. It is a browser checkbox and is not saved.
 - List override, French pane count, and any film, square-footage, or amount edit made in the calculator.
+- A manager approval that was saved only in the private store while that store could not be read. Approvals stamped into the snapshot are still applied, and `flags` then includes `manager approvals unavailable`.
 - Login codes, password hashes, `AUTH_SECRET`, and API keys. None of those are returned.
 
 ## Other errors

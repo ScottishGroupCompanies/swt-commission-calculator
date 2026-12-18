@@ -43,7 +43,7 @@ export function creditCardFlagKey(job: FlagJob): string {
  * as long as nobody has saved a newer flag under the new primary key.
  * A sibling sheet row with its own job number does not inherit that flag.
  */
-export function flagForJob<T extends StoredCreditCardFlag>(
+export function flagForJob<T>(
   job: FlagJob,
   flags: Readonly<Record<string, T>>,
 ): T | null {

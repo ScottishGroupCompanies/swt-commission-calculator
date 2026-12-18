@@ -5,7 +5,9 @@ import type { SnapshotJob } from "@/lib/types";
 /**
  * Commission for a snapshot job before any in-browser edits.
  * The calculator and the bot API both call this so the numbers match.
- * Manager approval stays off, French panes stay 0, and there is no list override.
+ * French panes stay 0, and there is no list override.
+ * Manager approval comes from the snapshot stamp unless the caller passes it.
+ * Pass `managerApproved: false` to price the job as if it were not approved.
  *
  * `job.charged` is the commissionable amount (film, removal, C-Bond, and
  * labor, minus discounts). List price is catalog sell $/SF × square feet plus
@@ -14,8 +16,18 @@ import type { SnapshotJob } from "@/lib/types";
  */
 export function priceSnapshotJob(
   job: SnapshotJob,
-  options?: { paidByCreditCard?: boolean },
+  options?: {
+    paidByCreditCard?: boolean;
+    managerApproved?: boolean;
+    managerApprover?: string | null;
+  },
 ): JobPriceResult {
+  const managerApproved = options?.managerApproved ?? job.managerApproved === true;
+  const managerApprover = managerApproved
+    ? options?.managerApprover !== undefined
+      ? options.managerApprover
+      : (job.managerApprover ?? null)
+    : null;
   return priceJob({
     rate: commissionRateFor(job.salesperson) ?? 0,
     charged: job.commissionableAmount ?? job.charged,
@@ -27,5 +39,7 @@ export function priceSnapshotJob(
       cBond: film.cBond,
     })),
     paidByCreditCard: options?.paidByCreditCard,
+    managerApproved,
+    managerApprover,
   });
 }

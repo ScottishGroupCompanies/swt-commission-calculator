@@ -12,6 +12,8 @@ import {
 import { findRep } from "@/lib/commission";
 import { flagForJob } from "@/lib/credit-card-flag";
 import { readCreditCardFlags } from "@/lib/credit-card-flags";
+import { managerApprovalForJob } from "@/lib/manager-approval";
+import { readManagerApprovals } from "@/lib/manager-approvals";
 import { getCommissionDataSource } from "@/lib/data";
 import { booksFreshnessIso } from "@/lib/freshness";
 import { allowRequest, rateLimits } from "@/lib/rate-limit";
@@ -172,14 +174,19 @@ async function handle(request: Request, rawBody: string | null) {
       repId = rep.id;
     }
 
-    const [snapshot, flags] = await Promise.all([
+    const [snapshot, flags, approvals] = await Promise.all([
       getCommissionDataSource().loadSnapshot(),
       readCreditCardFlags(),
+      readManagerApprovals(),
     ]);
-    const recordFor = (job: (typeof snapshot.jobs)[number]) =>
-      toCommissionRecord(job, snapshot, {
+    const recordFor = (job: (typeof snapshot.jobs)[number]) => {
+      const approval = managerApprovalForJob(job, approvals);
+      return toCommissionRecord(job, snapshot, {
         paidByCreditCard: flagForJob(job, flags)?.paidByCreditCard === true,
+        managerApproved: approval.approved,
+        managerApprover: approval.approver,
       });
+    };
     if (lookup && !listing) {
       const matches = findSnapshotJobs(snapshot.jobs, input);
       if (matches.length === 0) {

@@ -11,11 +11,14 @@
  *   Example: list $1,000, rate 5%, sold $1,100 → $55
  * - Undersold by less than 10% of list: commission = rate × list − 0.5 × (list − charged)
  *   Example: list $1,000, rate 5%, sold $950 → $50 − $25 = $25
- * - Charged <= 90% of list: commission = $0 unless managerApproved, which uses the
- *   undersold formula above and still clamps at $0
+ * - Charged <= 90% of list: commission = $0
  *   Example: list $1,000, rate 5%, sold $900 → $0
+ * - managerApproved (Jenny, 2026-12-18): the charged price is accepted. Commission
+ *   is rate × charged, the same as at or over list. No 10% floor and no
+ *   half-shortfall reduction. Example: list $1,000, rate 5%, sold $900 → $45.
+ *   A mild undersell is included: sold $950 → $47.50, not $25.
  * - List cannot be computed: commission = rate × charged, listVerified = false
- *   ("list not verified")
+ *   ("list not verified"). Approval does not change that amount.
  *
  * Paid by credit card (owner-confirmed 2026-11-18). The tier above is chosen
  * from the original commissionable amount. The credit-card fee is applied
@@ -35,15 +38,18 @@
  *   Example: $20,000 commissionable, Blake 15%
  *     fee = $580, base = $19,420, commission = $2,913
  *
- * Undersold by less than 10%, and a below-floor sale a manager approved
- * (both use the same formula). Let U be that commission, already rounded
- * to cents and floored at $0:
+ * Undersold by less than 10% with no manager approval. Let U be that
+ * commission, already rounded to cents and floored at $0:
  *   U = round(rate × list − 0.5 × (list − commissionable))
  * U's commission base is B = U / rate (the amount which, times the rate,
  * equals U). Subtract the fee from that base, then apply the rate again.
  * The half-shortfall penalty stays on the original list and commissionable
  * amount, because the tier was already chosen:
  *   commission = round(rate × (B − fee)) = round(U − rate × fee), floored at $0
+ *
+ * A manager-approved undersold job uses the at/over-list fee path, because
+ * its commission base is the commissionable amount:
+ *   commission = rate × (commissionable − fee)
  *
  * A below-floor sale with no manager approval stays $0. The fee is still
  * reported when the amount is over $10,000, and it does not raise the pay.
@@ -129,6 +135,7 @@ export type CommissionStatus =
   | "oversold"
   | "undersold"
   | "below_floor"
+  | "manager_approved"
   | "list_not_verified"
   | "needs_review"
   | "not_sold";
@@ -137,7 +144,7 @@ export type CommissionResult = {
   listPrice: number | null;
   charged: number | null;
   difference: number | null;
-  /** Amount the rate multiplies. Null when pay is the undersold formula or the 10% floor. */
+  /** Amount the rate multiplies. Null when pay is the undersold formula or the 10% floor blocks pay. */
   commissionBase: number | null;
   commission: number | null;
   rate: number;
@@ -184,8 +191,13 @@ export type JobPriceInput = {
   frenchPanes?: number;
   /** Pre-fee list, when accounting already knows it. Replaces the catalog total. */
   listOverride?: number | null;
-  /** Written manager approval. Uses the undersold formula when charged is 10% or more under list. */
+  /**
+   * Written manager approval. An undersold price then pays rate × charged,
+   * with no 10% floor and no half-shortfall reduction.
+   */
   managerApproved?: boolean;
+  /** Manager who approved the price, when managerApproved is set. */
+  managerApprover?: string | null;
   /**
    * False when the Zoho Books quote is not accepted or invoiced.
    * Omitted means the caller already knows the quote is sold.
@@ -207,6 +219,8 @@ export type JobPriceResult = {
   needsReview: boolean;
   belowFloor: boolean;
   managerApproved: boolean;
+  /** Manager who approved the price. Null when the job is not approved. */
+  managerApprover: string | null;
   notSold: boolean;
   usedOverride: boolean;
   reasons: string[];
@@ -269,8 +283,10 @@ type FeeTarget = {
 /**
  * Subtract the card fee after the tier is known.
  * At/over list and list-not-verified: the rate multiplies (commissionable − fee).
- * Undersold formula: commission = round(U − rate × fee), where U is the
- * already-rounded undersold commission. That is rate × (U / rate − fee).
+ * Undersold formula, when commissionBase is null: commission = round(U − rate × fee),
+ * where U is the already-rounded undersold commission. That is rate × (U / rate − fee).
+ * A manager-approved undersold job sets commissionBase to the commissionable
+ * amount, so it uses the at/over-list path instead.
  */
 export function applyCreditCardFee<T extends FeeTarget>(
   result: T,
@@ -299,8 +315,9 @@ export function applyCreditCardFee<T extends FeeTarget>(
     };
   }
 
-  // Undersold formula, including a manager-approved sale below the floor.
-  // U is `before`. Its base is U / rate. Subtract the fee from that base.
+  // Unapproved undersold formula. U is `before`. Its base is U / rate.
+  // Subtract the fee from that base. A manager-approved job does not land
+  // here: its commission base is the commissionable amount.
   return {
     ...result,
     ...card,
@@ -320,7 +337,7 @@ export function isBelowListFloor(listPrice: number, charged: number): boolean {
 
 /**
  * rate × list − half the shortfall, clamped at $0.
- * Used for a mild undersell and for a below-floor sale that a manager approved.
+ * Used for a mild undersell that a manager has not approved.
  */
 export function undersoldCommission(rate: number, listPrice: number, charged: number): number {
   const shortfall = roundMoney(roundMoney(listPrice) - roundMoney(charged));
@@ -394,20 +411,34 @@ function commissionTier(
   }
 
   const belowFloor = isBelowListFloor(listRounded, chargedRounded);
+  if (approved) {
+    return {
+      listPrice: listRounded,
+      charged: chargedRounded,
+      difference,
+      commissionBase: chargedRounded,
+      commission: clampCommission(rate * chargedRounded),
+      rate,
+      status: "manager_approved",
+      listVerified: true,
+      belowFloor,
+      managerApproved: true,
+      reason: null,
+    };
+  }
   const formulaPay = undersoldCommission(rate, listRounded, chargedRounded);
-  const waived = belowFloor && !approved;
   return {
     listPrice: listRounded,
     charged: chargedRounded,
     difference,
     commissionBase: null,
-    commission: waived ? 0 : formulaPay,
+    commission: belowFloor ? 0 : formulaPay,
     rate,
     status: belowFloor ? "below_floor" : "undersold",
     listVerified: true,
     belowFloor,
-    managerApproved: approved,
-    reason: waived ? "below 10% floor" : null,
+    managerApproved: false,
+    reason: belowFloor ? "below 10% floor" : null,
   };
 }
 
@@ -535,6 +566,7 @@ export function priceJob(input: JobPriceInput): JobPriceResult {
         needsReview: list.missingFilm || list.missingSf || list.frenchInvalid,
         belowFloor: false,
         managerApproved: Boolean(input.managerApproved),
+        managerApprover: input.managerApproved ? input.managerApprover || null : null,
         notSold: true,
         usedOverride: list.usedOverride,
         reasons: ["Not sold in Zoho Books — no commission."],
@@ -579,6 +611,7 @@ export function priceJob(input: JobPriceInput): JobPriceResult {
     needsReview,
     belowFloor: list.listVerified && charged != null ? pay.belowFloor : false,
     managerApproved: pay.managerApproved,
+    managerApprover: pay.managerApproved ? input.managerApprover || null : null,
     notSold: false,
     usedOverride: list.usedOverride,
     reasons,
