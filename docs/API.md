@@ -205,7 +205,9 @@ One job looks like this. `matched` is the full filter count. `count` is how many
 
 A single match and several matches use the same envelope. `count` is the number of jobs. Each job has the list fields plus `rate`, `undersoldPercent`, `reason`, `location`, `lines`, `excludedLines`, and `discountLines`.
 
-Each line has `itemName`, `description`, `film`, `catalogProduct`, `sellPerSf`, `pricingGroup`, `sf`, `quoteLineAmount`, `listAmount`, `removal`, `cBond`, `french`, and `lump`. `listAmount` is that line's catalog list (sell $/SF × square feet, plus removal and C-Bond). `excludedLines` and `discountLines` are the same lines the calculator shows.
+Each line has `itemName`, `description`, `film`, `catalogProduct`, `sellPerSf`, `pricingGroup`, `sf`, `quoteLineAmount`, `listAmount`, `removal`, `cBond`, `french`, and `lump`. `listAmount` is that line's catalog list (sell $/SF × square feet, plus removal and C-Bond). It does not include the job-level bulk discount.
+
+`listDetail` is how the job list was built, or `null` when the list could not be calculated. `catalogFilm`, `removal`, `frenchPanes`, and `cBond` are cents. `bulkDiscountBase` is catalog + removal + French panes, the amount the percent multiplies. C-Bond is not in that base. `highestPricingGroup` is the highest group on the job. `bulkDiscountThreshold` is the dollar tier that rate came from. `bulkDiscountRate` is a fraction (`0.07` is 7%). `bulkDiscount` is the positive dollars taken off, rounded to cents. The job `listAmount` is the rounded full-precision net (base minus that percent, plus C-Bond). It can differ by one cent from adding the rounded `listDetail` figures. The 4% fee is not in the list. `excludedLines` and `discountLines` are the same lines the calculator shows. Zoho discount lines reduce the commissionable amount. They do not change this list discount.
 
 ## Rep summary
 

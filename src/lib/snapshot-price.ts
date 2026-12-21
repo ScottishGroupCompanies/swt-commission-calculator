@@ -11,8 +11,8 @@ import type { SnapshotJob } from "@/lib/types";
  *
  * `job.charged` is the commissionable amount (film, removal, C-Bond, and
  * labor, minus discounts). List price is catalog sell $/SF × square feet plus
- * removal and C-Bond add-ons, so the comparison is commissionable charged
- * against that list.
+ * removal, C-Bond, and French panes, minus the V-10.9 bulk discount. The
+ * comparison is commissionable charged against that list.
  */
 export function priceSnapshotJob(
   job: SnapshotJob,
@@ -37,6 +37,7 @@ export function priceSnapshotJob(
       sf: film.sf,
       removal: film.removal,
       cBond: film.cBond,
+      pricingGroup: film.pricingGroup,
     })),
     paidByCreditCard: options?.paidByCreditCard,
     managerApproved,

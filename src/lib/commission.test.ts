@@ -399,10 +399,17 @@ describe("bundled snapshot jobs", () => {
         sf: film.sf,
         removal: film.removal,
         cBond: film.cBond,
+        pricingGroup: film.pricingGroup,
       })),
     });
-    expect(result.listPrice).toBe(4555.24);
-    expect(result.difference).toBe(-1273.24);
+    // 138 sf group 7 + 32 sf group 1 = $4,555.24 film total. Highest group is 7,
+    // so the $4,000 tier takes 12% off. List is the rounded net, $4,008.61.
+    expect(result.listBreakdown?.bulkDiscountRate).toBe(0.12);
+    expect(result.listBreakdown?.bulkDiscountThreshold).toBe(4000);
+    expect(result.listBreakdown?.highestPricingGroup).toBe(7);
+    expect(result.listBreakdown?.bulkDiscount).toBe(546.63);
+    expect(result.listPrice).toBe(4008.61);
+    expect(result.difference).toBe(-726.61);
     expect(result.belowFloor).toBe(true);
     expect(result.commission).toBe(0);
     expect(result.needsReview).toBe(false);
@@ -419,6 +426,7 @@ describe("bundled snapshot jobs", () => {
         sf: film.sf,
         removal: film.removal,
         cBond: film.cBond,
+        pricingGroup: film.pricingGroup,
       })),
     });
     expect(approved.managerApproved).toBe(true);

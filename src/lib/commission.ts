@@ -1,3 +1,9 @@
+import {
+  bulkDiscountRate,
+  bulkDiscountSchedulesAgree,
+  bulkDiscountThreshold,
+} from "./bulk-discount";
+
 /**
  * SWT commission and V-10.9 list pricing.
  *
@@ -6,6 +12,12 @@
  *
  * Prices exclude the 4% fee. Charged amounts are pre-fee job totals.
  * Commission is never negative.
+ *
+ * List price is the V-10.9 catalog total minus the sheet's bulk discount.
+ * The discount is one percent of the film total (catalog dollars + removal +
+ * French panes), looked up on Preferences!F46:R56 by the highest pricing
+ * group. C-Bond is added after that percent and is not discounted. The 4%
+ * fee stays out of the list. See bulk-discount.ts.
  *
  * - Charged >= list: commission = rate × charged
  *   Example: list $1,000, rate 5%, sold $1,100 → $55
@@ -172,7 +184,39 @@ export type FilmLineInput = {
   sf: number | null;
   removal?: boolean;
   cBond?: boolean;
+  /**
+   * V-10.9 pricing group, 1–10. The bulk discount uses the highest group on
+   * the job. When this is omitted, a sell rate that matches one group rate
+   * selects that group.
+   */
+  pricingGroup?: number | null;
 };
+
+/**
+ * Job-level list math, in cents. `bulkDiscount` is the positive amount taken
+ * off. The sheet shows it as a negative "Other" line.
+ * `listPrice` is the rounded full-precision net, so it can differ by one cent
+ * from catalogFilm + removal + frenchPanes − bulkDiscount + cBond.
+ */
+export type ListBreakdown = {
+  catalogFilm: number;
+  removal: number;
+  frenchPanes: number;
+  cBond: number;
+  /** Catalog + removal + French panes. The percent multiplies this. C-Bond is not included. */
+  bulkDiscountBase: number;
+  /** Highest pricing group. Null when every group is 0% and no line named a group. */
+  highestPricingGroup: number | null;
+  /** Greatest dollar threshold at or below the film total. Null when no group was named. */
+  bulkDiscountThreshold: number | null;
+  /** Fraction from the V-10.9 table. 0.07 is 7%. */
+  bulkDiscountRate: number;
+  /** Positive dollars, rounded to cents. */
+  bulkDiscount: number;
+};
+
+export const BULK_DISCOUNT_UNVERIFIED =
+  "Pricing group is missing, so the bulk discount cannot be calculated.";
 
 export type ListPriceResult = {
   listPrice: number | null;
@@ -182,6 +226,8 @@ export type ListPriceResult = {
   missingFilm: boolean;
   missingSf: boolean;
   frenchInvalid: boolean;
+  listBreakdown: ListBreakdown | null;
+  bulkDiscountReason: string | null;
 };
 
 export type JobPriceInput = {
@@ -225,6 +271,8 @@ export type JobPriceResult = {
   usedOverride: boolean;
   reasons: string[];
   lineAmounts: Array<number | null>;
+  /** Bulk-discount math for a calculated list. Null when list is an override or cannot be calculated. */
+  listBreakdown: ListBreakdown | null;
   paidByCreditCard: boolean;
   /** 2.9% of the commissionable amount when the card rule applies, otherwise 0. */
   creditCardFee: number;
@@ -476,14 +524,46 @@ export function computeCommission(
   );
 }
 
-/** Unrounded list dollars for one film line, including removal and C-Bond on that SF. */
-export function lineListPrice(line: FilmLineInput): number | null {
+/** Sell rates are unique and more than $1 apart. This only absorbs binary noise. */
+const SELL_RATE_MATCH = 1e-6;
+
+/** Pricing group whose V-10.9 sell rate equals this $/SF. Null when none does. */
+export function pricingGroupForSellRate(sellPerSf: number): number | null {
+  let found: number | null = null;
+  for (const [group, rate] of Object.entries(SELL_PER_SF_BY_GROUP)) {
+    if (Math.abs(rate - sellPerSf) <= SELL_RATE_MATCH) {
+      if (found != null) return null;
+      found = Number(group);
+    }
+  }
+  return found;
+}
+
+function resolvedPricingGroup(line: FilmLineInput): number | null {
+  const explicit = line.pricingGroup;
+  if (explicit != null && Number.isFinite(explicit)) {
+    if (Number.isInteger(explicit) && explicit >= 1 && explicit <= 10) return explicit;
+    return null;
+  }
+  if (!isFiniteNumber(line.sellPerSf)) return null;
+  return pricingGroupForSellRate(line.sellPerSf);
+}
+
+function lineParts(line: FilmLineInput): { film: number; removal: number; cBond: number } | null {
   if (!isFiniteNumber(line.sellPerSf) || line.sellPerSf < 0) return null;
   if (!isFiniteNumber(line.sf) || line.sf < 0) return null;
-  let total = line.sellPerSf * line.sf;
-  if (line.removal) total += ADDON_RATES.removalPerSf * line.sf;
-  if (line.cBond) total += ADDON_RATES.cBondPerSf * line.sf;
-  return total;
+  return {
+    film: line.sellPerSf * line.sf,
+    removal: line.removal ? ADDON_RATES.removalPerSf * line.sf : 0,
+    cBond: line.cBond ? ADDON_RATES.cBondPerSf * line.sf : 0,
+  };
+}
+
+/** Unrounded list dollars for one film line, including removal and C-Bond on that SF. */
+export function lineListPrice(line: FilmLineInput): number | null {
+  const parts = lineParts(line);
+  if (!parts) return null;
+  return parts.film + parts.removal + parts.cBond;
 }
 
 export function calculateListPrice(input: {
@@ -508,6 +588,8 @@ export function calculateListPrice(input: {
       missingFilm,
       missingSf,
       frenchInvalid: false,
+      listBreakdown: null,
+      bulkDiscountReason: null,
     };
   }
 
@@ -522,23 +604,74 @@ export function calculateListPrice(input: {
       missingFilm,
       missingSf,
       frenchInvalid,
+      listBreakdown: null,
+      bulkDiscountReason: null,
     };
   }
 
-  const filmTotal = lineAmounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0);
+  let catalogFilm = 0;
+  let removal = 0;
+  let cBond = 0;
+  let highestGroup = 0;
+  let unresolvedGroup = false;
+  for (const line of input.lines) {
+    const parts = lineParts(line);
+    if (!parts) continue;
+    catalogFilm += parts.film;
+    removal += parts.removal;
+    cBond += parts.cBond;
+    const group = resolvedPricingGroup(line);
+    if (group == null) unresolvedGroup = true;
+    else if (group > highestGroup) highestGroup = group;
+  }
+
+  const frenchAmount = french * ADDON_RATES.frenchPane;
+  const base = catalogFilm + removal + frenchAmount;
+  // Below the first paid tier every group is 0%, so a missing group cannot
+  // change the discount. At or above that tier the two schedules differ, and
+  // a missing group would mean guessing which row to use.
+  if (unresolvedGroup && !bulkDiscountSchedulesAgree(base)) {
+    return {
+      listPrice: null,
+      listVerified: false,
+      usedOverride: false,
+      lineAmounts,
+      missingFilm: false,
+      missingSf: false,
+      frenchInvalid: false,
+      listBreakdown: null,
+      bulkDiscountReason: BULK_DISCOUNT_UNVERIFIED,
+    };
+  }
+
+  const groupForRate = highestGroup >= 1 ? highestGroup : 1;
+  const rate = bulkDiscountRate(groupForRate, base);
+  const discount = base * rate;
   return {
-    listPrice: roundMoney(filmTotal + french * ADDON_RATES.frenchPane),
+    listPrice: roundMoney(base - discount + cBond),
     listVerified: true,
     usedOverride: false,
     lineAmounts,
     missingFilm: false,
     missingSf: false,
     frenchInvalid: false,
+    bulkDiscountReason: null,
+    listBreakdown: {
+      catalogFilm: roundMoney(catalogFilm),
+      removal: roundMoney(removal),
+      frenchPanes: roundMoney(frenchAmount),
+      cBond: roundMoney(cBond),
+      bulkDiscountBase: roundMoney(base),
+      highestPricingGroup: highestGroup >= 1 ? highestGroup : null,
+      bulkDiscountThreshold: highestGroup >= 1 ? bulkDiscountThreshold(highestGroup, base) : null,
+      bulkDiscountRate: rate,
+      bulkDiscount: roundMoney(discount),
+    },
   };
 }
 
 /**
- * Full job price: V-10.9 list (catalog × SF + add-ons) and commission.
+ * Full job price: V-10.9 list (catalog × SF + add-ons − bulk discount) and commission.
  * This is the function the calculator and a future dashboard should call.
  */
 export function priceJob(input: JobPriceInput): JobPriceResult {
@@ -571,6 +704,7 @@ export function priceJob(input: JobPriceInput): JobPriceResult {
         usedOverride: list.usedOverride,
         reasons: ["Not sold in Zoho Books — no commission."],
         lineAmounts: list.lineAmounts,
+        listBreakdown: list.listBreakdown,
       },
       paidByCreditCard,
     );
@@ -592,6 +726,7 @@ export function priceJob(input: JobPriceInput): JobPriceResult {
   if (list.missingFilm) reasons.push("Film is missing.");
   if (list.missingSf) reasons.push("Square footage is missing.");
   if (list.frenchInvalid) reasons.push("French pane count is invalid.");
+  if (list.bulkDiscountReason) reasons.push(list.bulkDiscountReason);
   if (charged == null) reasons.push("Charged amount is missing.");
   else if (!list.listVerified) reasons.push("List not verified.");
   else if (pay.belowFloor && !pay.managerApproved) reasons.push("Below 10% floor.");
@@ -616,6 +751,7 @@ export function priceJob(input: JobPriceInput): JobPriceResult {
     usedOverride: list.usedOverride,
     reasons,
     lineAmounts: list.lineAmounts,
+    listBreakdown: list.listBreakdown,
     paidByCreditCard: pay.paidByCreditCard,
     creditCardFee: pay.creditCardFee,
     commissionBeforeCreditCard: pay.commissionBeforeCreditCard,

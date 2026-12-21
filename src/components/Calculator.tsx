@@ -3,12 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FilmPicker } from "@/components/FilmPicker";
 import { ScottishLogo } from "@/components/ScottishLogo";
+import { firstPaidBulkThreshold } from "@/lib/bulk-discount";
 import {
   REPS,
   findRep,
   priceJob,
   roundMoney,
   type JobPriceResult,
+  type ListBreakdown,
   type Rep,
 } from "@/lib/commission";
 import { booksDataLabel } from "@/lib/freshness";
@@ -124,6 +126,7 @@ function priceEdit(
       sf: parseNumber(line.sf),
       removal: line.removal,
       cBond: line.cBond,
+      pricingGroup: line.pricingGroup,
     })),
   });
 }
@@ -137,6 +140,25 @@ function cardNote(result: JobPriceResult): string {
     return ` Credit card fee ${fee} (2.9% of ${amount}). Commission stays ${adjusted}.`;
   }
   return ` Credit card fee ${fee} (2.9% of ${amount}) was deducted from the commission base after the tier was chosen. Adjusted commission is ${adjusted}.`;
+}
+
+function bulkNote(breakdown: ListBreakdown): string {
+  const total = formatMoney(breakdown.bulkDiscountBase);
+  if (breakdown.bulkDiscountRate > 0) {
+    const group =
+      breakdown.highestPricingGroup == null ? "" : `, group ${breakdown.highestPricingGroup}`;
+    const tier =
+      breakdown.bulkDiscountThreshold == null
+        ? ""
+        : `, ${formatMoney(breakdown.bulkDiscountThreshold)} tier`;
+    return `${formatRate(breakdown.bulkDiscountRate)} of the ${total} film total (catalog, removal, and French panes)${group}${tier}. C-Bond is added after this. The 4% fee is not in the list.`;
+  }
+  if (breakdown.highestPricingGroup != null) {
+    const starts = firstPaidBulkThreshold(breakdown.highestPricingGroup);
+    const at = starts == null ? "" : ` Group ${breakdown.highestPricingGroup} starts at ${formatMoney(starts)}.`;
+    return `No bulk discount. Film total ${total} is below the first paid tier.${at}`;
+  }
+  return `No bulk discount. Film total ${total} is below the first paid tier for every pricing group.`;
 }
 
 function explain(result: JobPriceResult, rateLabel: string): string {
@@ -871,6 +893,19 @@ export function Calculator({
                   <dd>{formatMoney(selected.quoteAmount)}</dd>
                 </div>
               ) : null}
+              {live.listBreakdown && !live.usedOverride ? (
+                <div>
+                  <dt>
+                    Bulk discount
+                    {live.listBreakdown.bulkDiscountRate > 0
+                      ? ` (${formatRate(live.listBreakdown.bulkDiscountRate)})`
+                      : ""}
+                  </dt>
+                  <dd className={live.listBreakdown.bulkDiscount > 0 ? "neg" : undefined}>
+                    {formatMoney(live.listBreakdown.bulkDiscount > 0 ? -live.listBreakdown.bulkDiscount : 0)}
+                  </dd>
+                </div>
+              ) : null}
               <div>
                 <dt>{live.usedOverride ? "List override" : "List price"}</dt>
                 <dd>{formatMoney(live.listPrice)}</dd>
@@ -916,6 +951,9 @@ export function Calculator({
                 </div>
               ) : null}
             </dl>
+            {live.listBreakdown && !live.usedOverride ? (
+              <p className="hint">{bulkNote(live.listBreakdown)}</p>
+            ) : null}
             {discountLines.length > 0 ? (
               <div className="excluded">
                 <h3>Discounts</h3>
