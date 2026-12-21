@@ -7,6 +7,7 @@ import {
   findRep,
   roundMoney,
   type JobPriceResult,
+  type ListBreakdown,
   type Rep,
 } from "@/lib/commission";
 import { isRealDate, policyForJob, undersoldPercent, type PolicyBranch } from "@/lib/commission-lookup";
@@ -99,6 +100,13 @@ export type JobDetail = JobListItem & {
   reason: string | null;
   location: string;
   lines: JobLine[];
+  /**
+   * How list price was built. Null when the list could not be calculated.
+   * `bulkDiscount` is the positive amount taken off the film total.
+   * Line `listAmount` is still that line's catalog amount and does not
+   * include this job-level discount.
+   */
+  listDetail: ListBreakdown | null;
   excludedLines: ExcludedLine[];
   discountLines: DiscountLine[];
 };
@@ -325,6 +333,7 @@ function detailItem(priced: Priced): JobDetail {
       french: film.french,
       lump: film.lump,
     })),
+    listDetail: price.listBreakdown,
     excludedLines: job.excludedLines ?? [],
     discountLines: job.discountLines ?? [],
   };

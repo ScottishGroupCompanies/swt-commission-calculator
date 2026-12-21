@@ -310,6 +310,7 @@ describe("jobs endpoint", () => {
         quoteNumber: string;
         commission: number | null;
         lines: Array<{ itemName: string; listAmount: number | null }>;
+        listDetail: unknown;
         excludedLines: unknown[];
         discountLines: unknown[];
       }>;
@@ -321,6 +322,7 @@ describe("jobs endpoint", () => {
     expect(body.jobs[0].commission).toBe(priceSnapshotJob(entry!).commission);
     expect(body.jobs[0].lines).toHaveLength(entry!.films.length);
     expect(body.jobs[0].lines[0].itemName).toBe(entry!.films[0].itemName);
+    expect(body.jobs[0].listDetail).toEqual(priceSnapshotJob(entry!).listBreakdown);
     expect(body.jobs[0].excludedLines).toEqual(entry!.excludedLines ?? []);
     expect(body.jobs[0].discountLines).toEqual(entry!.discountLines ?? []);
 
