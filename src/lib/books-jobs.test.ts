@@ -400,6 +400,105 @@ describe("Books estimates become jobs", () => {
   });
 });
 
+describe("exact square feet from Books", () => {
+  function buildExactSfJobs() {
+    const dir = mkdtempSync(path.join(tmpdir(), "books-sf-"));
+    const jobsPath = path.join(dir, "jobs.json");
+    const booksPath = path.join(dir, "books.json");
+    writeFileSync(jobsPath, JSON.stringify({ jobs: [] }));
+    writeFileSync(
+      booksPath,
+      JSON.stringify({
+        fetchedAt: "2026-11-17T22:16:18Z",
+        estimates: [
+          estimate({
+            estimateId: "exact-sf",
+            estimateNumber: "WT-03920-QT01",
+            customerName: "Exact Sf Co",
+            salesperson: "Amy Haley",
+            status: "accepted",
+            lineItems: [
+              filmLine("Install Elegant Frost on one pane", 20.096, 16.2019, 325.59),
+              feeLine(13.02),
+            ],
+            total: 338.61,
+          }),
+          estimate({
+            estimateId: "dims-sf",
+            estimateNumber: "WT-03921-QT01",
+            customerName: "Dims Sf Co",
+            salesperson: "Dana Hojnacki",
+            status: "accepted",
+            lineItems: [
+              {
+                name: "Frost/Privacy Film",
+                description: "Elegant Frost 36 x 80.384",
+                quantity: 1,
+                rate: 400,
+                itemTotal: 400,
+                unit: "",
+                category: "Material - Film",
+              },
+              feeLine(16),
+            ],
+            total: 416,
+          }),
+          estimate({
+            estimateId: "multi-sf",
+            estimateNumber: "WT-03922-QT01",
+            customerName: "Multi Window Co",
+            salesperson: "Blake Parish",
+            status: "accepted",
+            lineItems: [
+              filmLine("Elegant Frost 24 x 60.288 (x1)", 10.048, 16.2019, 162.8),
+              filmLine("Elegant Frost second pane", 10.048, 16.2019, 162.8),
+              feeLine(13.02),
+            ],
+            total: 338.62,
+          }),
+        ],
+      }),
+    );
+    const raw = execFileSync(
+      "python3",
+      [path.join(root, "scripts/books_jobs.py"), "--jobs", jobsPath, "--books", booksPath],
+      { cwd: root, encoding: "utf8" },
+    );
+    return JSON.parse(raw) as {
+      jobs: Array<Parameters<typeof toSnapshotJob>[0]>;
+    };
+  }
+
+  it("keeps a Books quantity of 20.096 SF and prices that exact footage", () => {
+    const built = buildExactSfJobs();
+    const job = built.jobs.find((entry) => entry.estimateNumber === "WT-03920-QT01");
+    expect(job?.films[0]?.sf).toBe(20.096);
+    const priced = priceSnapshotJob(toSnapshotJob(job!));
+    expect(priced.listPrice).toBe(325.59);
+    expect(priced.listPrice).not.toBe(325.66);
+    expect(priced.commission).toBe(roundMoney(0.05 * 325.59));
+  });
+
+  it("computes glass SF from dimensions without rounding up", () => {
+    const built = buildExactSfJobs();
+    const job = built.jobs.find((entry) => entry.estimateNumber === "WT-03921-QT01");
+    expect(job?.films[0]?.sf).toBeCloseTo(20.096, 10);
+    expect(job?.films[0]?.sf).not.toBe(21);
+    expect(job?.films[0]?.sf).not.toBe(20.1);
+    const priced = priceSnapshotJob(toSnapshotJob(job!));
+    expect(priced.listPrice).toBe(325.59);
+  });
+
+  it("adds multi-window Books quantities without rounding each line", () => {
+    const built = buildExactSfJobs();
+    const job = built.jobs.find((entry) => entry.estimateNumber === "WT-03922-QT01");
+    expect(job?.films.map((film) => film.sf)).toEqual([10.048, 10.048]);
+    const priced = priceSnapshotJob(toSnapshotJob(job!));
+    expect(priced.listPrice).toBe(325.59);
+    expect(priced.commission).toBe(roundMoney(0.15 * 325.6));
+  });
+});
+
 describe("Books freshness label", () => {
   it("uses booksAsOf when that read is newer than the job export", () => {
     const booksAsOf = "2026-11-18T16:12:00Z";

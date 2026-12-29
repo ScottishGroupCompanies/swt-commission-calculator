@@ -19,3 +19,13 @@ export function formatSell(rate: number | null): string {
     maximumFractionDigits: 4,
   })}`;
 }
+
+/** Square feet for display. Always at least 4 decimals. Does not change the math. */
+export function formatSquareFeet(sf: number | null | undefined): string {
+  if (sf == null || !Number.isFinite(sf)) return "—";
+  return sf.toLocaleString("en-US", {
+    minimumFractionDigits: 4,
+    maximumFractionDigits: 8,
+    useGrouping: false,
+  });
+}

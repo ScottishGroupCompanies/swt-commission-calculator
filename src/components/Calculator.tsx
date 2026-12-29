@@ -14,7 +14,7 @@ import {
   type Rep,
 } from "@/lib/commission";
 import { booksDataLabel } from "@/lib/freshness";
-import { formatMoney, formatRate, formatSell } from "@/lib/format";
+import { formatMoney, formatRate, formatSell, formatSquareFeet } from "@/lib/format";
 import { isAdmin } from "@/lib/auth/access";
 import { creditCardFlagKey, flagForJob, type StoredCreditCardFlag } from "@/lib/credit-card-flag";
 import {
@@ -689,6 +689,8 @@ export function Calculator({
                       />
                     </div>
                     <p className="sell">
+                      {formatSquareFeet(parseNumber(line.sf))} SF
+                      <br />
                       List {formatSell(line.sellPerSf)}/SF
                       {line.pricingGroup ? ` · group ${line.pricingGroup}` : ""}
                       <br />

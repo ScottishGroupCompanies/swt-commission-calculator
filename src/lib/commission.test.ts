@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatRate } from "./format";
+import { formatRate, formatSquareFeet } from "./format";
 import { isSoldQuoteStatus, normalizeQuoteNumber, quoteMatches } from "./quotes";
 import {
   ADDON_RATES,
@@ -15,7 +15,9 @@ import {
   commissionRateFor,
   creditCardFeeApplies,
   creditCardProcessingFee,
+  exactSquareFeet,
   priceJob,
+  roundMoney,
   sellPerSfForGroup,
 } from "./commission";
 import { priceSnapshotJob } from "./snapshot-price";
@@ -261,6 +263,59 @@ describe("priceJob", () => {
     expect(result.reasons.join(" ")).not.toMatch(/List not verified/);
   });
 
+  it("prices 20.096 SF at full precision and does not round SF to 20.1 or 21", () => {
+    const sell = SELL_PER_SF_BY_GROUP[1];
+    const exactSf = 20.096;
+    expect(exactSquareFeet(exactSf)).toBe(20.096);
+    expect(formatSquareFeet(exactSf)).toBe("20.0960");
+    expect(formatSquareFeet(21.0082)).toBe("21.0082");
+
+    const charged = roundMoney(sell * exactSf);
+    const exact = priceJob({
+      rate: 0.05,
+      charged,
+      lines: [{ sellPerSf: sell, sf: exactSf, pricingGroup: 1 }],
+    });
+    const roundedTenth = priceJob({
+      rate: 0.05,
+      charged,
+      lines: [{ sellPerSf: sell, sf: 20.1, pricingGroup: 1 }],
+    });
+    const roundedUp = priceJob({
+      rate: 0.05,
+      charged,
+      lines: [{ sellPerSf: sell, sf: 21, pricingGroup: 1 }],
+    });
+
+    expect(exact.lineAmounts[0]).toBe(sell * exactSf);
+    expect(exact.listPrice).toBe(roundMoney(sell * exactSf));
+    expect(exact.listPrice).toBe(325.59);
+    expect(exact.listPrice).not.toBe(roundedTenth.listPrice);
+    expect(exact.listPrice).not.toBe(roundedUp.listPrice);
+    expect(exact.commission).toBe(roundMoney(0.05 * charged));
+    expect(exact.commission).not.toBe(roundedTenth.commission);
+    expect(exact.commission).not.toBe(roundedUp.commission);
+    expect(exact.status).toBe("ok");
+  });
+
+  it("keeps 20.096 SF across two window lines and with removal", () => {
+    const sell = SELL_PER_SF_BY_GROUP[1];
+    const result = priceJob({
+      rate: 0.07,
+      charged: 400,
+      lines: [
+        { sellPerSf: sell, sf: 10.048, pricingGroup: 1, removal: true },
+        { sellPerSf: sell, sf: 10.048, pricingGroup: 1 },
+      ],
+    });
+    const film = sell * 20.096;
+    const removal = 1.25 * 10.048;
+    expect(result.lineAmounts[0]).toBe(sell * 10.048 + removal);
+    expect(result.lineAmounts[1]).toBe(sell * 10.048);
+    expect(result.listPrice).toBe(roundMoney(film + removal));
+    expect(result.listPrice).not.toBe(roundMoney(sell * 20.1 + 1.25 * 10.1));
+  });
+
   it("does not treat a partial film total as a verified list", () => {
     const result = priceJob({
       rate: 0.05,
@@ -494,5 +549,17 @@ describe("bundled snapshot jobs", () => {
     expect(card.commissionBase).toBe(11161.69);
     expect(card.commissionBeforeCreditCard).toBe(1724.26);
     expect(card.commission).toBe(1674.25);
+  });
+
+  it("keeps WT-03706-QT01 at the Books quantity 21.0082 SF", () => {
+    const found = snapshot.jobs.find((entry) => entry.estimateNumber === "WT-03706-QT01");
+    if (!found) throw new Error("missing WT-03706-QT01");
+    expect(found.salesperson).toBe("Amy Haley");
+    expect(found.films).toHaveLength(1);
+    expect(found.films[0]?.sf).toBe(21.0082);
+    const result = priceSnapshotJob(found);
+    expect(result.listPrice).toBe(340.37);
+    expect(result.charged).toBe(332.14);
+    expect(result.commission).toBe(12.9);
   });
 });

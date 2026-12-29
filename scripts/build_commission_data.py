@@ -177,6 +177,19 @@ def match_film(description, item_name, catalog_by):
     return None, None
 
 
+def exact_sf(value):
+    """Keep billed or calculated square feet at full precision. Never round."""
+    if value is None or value == "":
+        return None
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    if n != n or n < 0:
+        return None
+    return n
+
+
 def extract_dims(description):
     """Return list of (W,H,qty) inches if present."""
     dims = []
@@ -306,12 +319,12 @@ def compact_lines(est, catalog_by):
         sf = None
         lump = False
         if unit == "sf" and qty > 1.5:
-            sf = qty
+            sf = exact_sf(qty)
         elif unit == "sf" and qty == 1 and rate > 50:
             lump = True
             flags.append("no_sf_lump_sum")
         elif qty > 0 and unit == "sf":
-            sf = qty
+            sf = exact_sf(qty)
         film_label = None
         sell = None
         group = None
@@ -326,8 +339,8 @@ def compact_lines(est, catalog_by):
             flags.append("film_not_in_catalog")
         if sf is None and not lump:
             if dims:
-                # geometric glass SF as fallback
-                sf = sum((w * h / 144.0) * q for w, h, q in dims)
+                # geometric glass SF as fallback. Keep every decimal; do not ceil.
+                sf = exact_sf(sum((w * h / 144.0) * q for w, h, q in dims))
                 flags.append("sf_from_dims_glass")
             else:
                 flags.append("no_sf")

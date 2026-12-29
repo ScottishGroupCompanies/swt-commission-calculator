@@ -180,7 +180,10 @@ export type CommissionResult = {
 export type FilmLineInput = {
   /** Catalog sell $/SF. Null when the film is not on the V-10.9 catalog. */
   sellPerSf: number | null;
-  /** Billed square feet. Null when the quote does not have usable SF. */
+  /**
+   * Billed square feet at full precision. Do not round this before list or
+   * commission math. 20.096 stays 20.096, not 20.1 or 21.
+   */
   sf: number | null;
   removal?: boolean;
   cBond?: boolean;
@@ -549,13 +552,23 @@ function resolvedPricingGroup(line: FilmLineInput): number | null {
   return pricingGroupForSellRate(line.sellPerSf);
 }
 
+/**
+ * Square feet used in list math. Returns the value unchanged.
+ * Callers must not ceil, floor, or round SF before multiplying by the sell rate.
+ */
+export function exactSquareFeet(sf: number | null | undefined): number | null {
+  if (!isFiniteNumber(sf) || sf < 0) return null;
+  return sf;
+}
+
 function lineParts(line: FilmLineInput): { film: number; removal: number; cBond: number } | null {
   if (!isFiniteNumber(line.sellPerSf) || line.sellPerSf < 0) return null;
-  if (!isFiniteNumber(line.sf) || line.sf < 0) return null;
+  const sf = exactSquareFeet(line.sf);
+  if (sf == null) return null;
   return {
-    film: line.sellPerSf * line.sf,
-    removal: line.removal ? ADDON_RATES.removalPerSf * line.sf : 0,
-    cBond: line.cBond ? ADDON_RATES.cBondPerSf * line.sf : 0,
+    film: line.sellPerSf * sf,
+    removal: line.removal ? ADDON_RATES.removalPerSf * sf : 0,
+    cBond: line.cBond ? ADDON_RATES.cBondPerSf * sf : 0,
   };
 }
 
@@ -576,7 +589,7 @@ export function calculateListPrice(input: {
   let missingSf = input.lines.length === 0;
   for (const line of input.lines) {
     if (!isFiniteNumber(line.sellPerSf) || line.sellPerSf < 0) missingFilm = true;
-    if (!isFiniteNumber(line.sf) || line.sf < 0) missingSf = true;
+    if (exactSquareFeet(line.sf) == null) missingSf = true;
   }
 
   if (isFiniteNumber(input.listOverride)) {
